@@ -138,7 +138,7 @@ DC1 (VOUT) ──[SMBJ22A]── 挂在 R19 之后 ──> VOUT = VSYS 经 5mΩ 
 #### 精度
 
 - `VINDEP_CMP` 为 1.17/1.2/1.23V（±2.5%），叠加两只 1% 电阻，判决点落在 **11.11–12.11V**。
-- `VINDEP_CMP_HYS` 手册给 100mV（条件 `CMPIN` falling），折合 `VIN` 约 0.97V。该内部回差仅适用于 `CMP_POL = 0b`；引脚说明明确写 `CMP_POL = 1b` 时需在 `CMPIN`–`CMPOUT` 间外接电阻设定回差。现有网表没有这只电阻，配置乙因此无回差，见 `REVIEW.md` R-4。
+- `VINDEP_CMP_HYS` 手册给 100mV（条件 `CMPIN` falling），折合 `VIN` 约 0.97V。该内部回差仅适用于 `CMP_POL = 0b`；引脚说明明确写 `CMP_POL = 1b` 时需在 `CMPIN`–`CMPOUT` 间外接电阻设定回差。现有网表没有这只电阻，配置乙因此无回差，若采用配置乙必须补加。
 
 #### 与 `MX5050L` 的关系
 
@@ -165,7 +165,7 @@ DC1 (VOUT) ──[SMBJ22A]── 挂在 R19 之后 ──> VOUT = VSYS 经 5mΩ 
 
 配置甲下 `PP_COMP` 必须保持 `0b`。`PROCHOT` 固定由 `CMPOUT` 的 `HIGH → LOW` 沿触发，而 `CMP_POL = 0b` 时该沿就是上电或插入适配器，置 `1b` 会让每次插适配器都发一次误告警。
 
-两种配置的装配与寄存器必须成套锁定，理由见 `REVIEW.md` R-2。
+- 两种配置的装配与寄存器必须成套锁定，理由见 `REVIEW.md` P-1。
 
 `EN_PROCHOT_LPWR`（REG0x31 第 6 位）**保持复位值 `0b`**。该位用于电池单独供电时的低功耗 `PROCHOT`，阈值固定 1.2V 且监测对象是系统电压；本设计监测 `VIN`，电池供电时 `VIN = 0`、`CMPIN` 恒低于阈值，若置 `1b` 会使 `PROCHOT` 常态拉低。
 
@@ -197,7 +197,7 @@ FRS 也在同一脚上（`EN_FRS`，REG0x3E 第 0 位，复位 `0b`），本设�
 
 **`EN_LWPWR` 前提**：低功耗模式（复位 `1b`）下 `REGN` 关闭，功率级无栅驱动，`OTG` 无法工作；`REGN` 同时是配置甲 `VAP` 上拉的电源。任何反向供电前都必须先写 `EN_LWPWR = 0b`。该模式仅电池时静态电流典型 880µA（`Table 7.5`）。
 
-`VBUS` 侧约 1707µF，远超 `EN_OTG_BIGCAP`（REG0x35 第 0 位）复位 `0b` 所对应的「小于 33µF」。反向供电前必须写 `EN_OTG_BIGCAP = 1b`，且需实测确认 52 倍超出仍在环路能力内（`REVIEW.md` V-2）。
+- `VBUS` 侧约 1707µF，远超 `EN_OTG_BIGCAP`（REG0x35 第 0 位）复位 `0b` 所对应的「小于 33µF」。反向供电前必须写 `EN_OTG_BIGCAP = 1b`，且需实测确认 52 倍超出仍在环路能力内（`REVIEW.md` P-2）。
 
 #### `VAP` 的语义与手册空白
 
