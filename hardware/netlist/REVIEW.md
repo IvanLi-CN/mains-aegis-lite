@@ -8,7 +8,7 @@
 
 网络数即 `designRule.netRule` 条目数（含 `$1N*` 自动网络，三份各 35/11/17 个）；空网络名引脚 4/2/36 个不计入。三份均无单引脚网络。
 
-只记未关闭的缺陷。装配变体与固件配置是既定设计，见 `DESIGN-panel.md` §五、`DESIGN-power.md` §2.9、`DESIGN-bms.md` §2.10；待实测项见第三节。手册代号：`BQ40Z50`=SLUSCS4C、`BQ25730`=SLUSE65A、`BQ2961/2`=SLUSBU5V、`TPS62933`=SLUSEA4D、`NX7002BKWX`=Nexperia、`ESP32-S3`=乐鑫 v1.9、`MAX98357A`=ADI Rev.6、`HUSB305`=Hynetek、`ECMF02-2AMX6`=ST DocID17815 Rev 3、`FUET-5020`=福声 2018-08-28、`MX5050L`=无锡明芯 Rev 1.x。
+只记未关闭的缺陷。装配变体与固件配置是既定设计，见 `DESIGN-panel.md` §五、`DESIGN-power.md` §2.9、`DESIGN-bms.md` §2.10；待实测项见第三节。手册代号：`BQ40Z50`=SLUSCS4C、`BQ25730`=SLUSE65A、`BQ2961/2`=SLUSBU5V、`TPS62933`=SLUSEA4D、`NX7002BKWX`=Nexperia、`ESP32-S3`=乐鑫 v2.2、`MAX98357A`=ADI Rev.6、`HUSB305`=Hynetek、`ECMF02-2AMX6`=ST DocID17815 Rev 3、`FUET-5020`=福声 2018-08-28、`MX5050L`=无锡明芯 Rev 1.x。
 
 ---
 
@@ -69,6 +69,7 @@
 | 项 | 已知 | 待确认 |
 | --- | --- | --- |
 | 蜂鸣器第 3 脚 | 符号与封装均无第 3 脚极性标记，网表接 `GND` | 量第 1–3 脚与第 2–3 脚通断；若第 3 脚与 `+` 连通即为 `3V3` 对地短路，须改接 `3V3` |
+| 蜂鸣器驱动级 | `FUET-5020` 线圈 12±3Ω、最大 110mA；`GPIO6` 的 `IOL` 典型 28mA，不能直驱，必须保留 `NX7002BKWX` + `DSK34`（见 `DESIGN-panel.md` §5.2） | 实测 `$1N469` 关断尖峰与 `NX7002BKWX` 温升；确认 4kHz、50% 占空比下的线圈电流不超过 110mA 有效值 |
 | 晶振频偏 | 40MHz，`CL` 10pF，两只 12pF，`XTAL_P` 串 24nH | 实测是否在 ±10ppm 内 |
 | 5V 直通 | `VSYS_MIN` 1.00–23.00V，`BATDRV` 可线性工作 | `NCE30P50G` 在 5V 大电流下的 `RDS(on)` 与温升 |
 | `INA226` 测量点 | `VIN+`/`VBUS` 在 `VOUT`，`VIN-` 在 `VSYS`，中间 5mΩ | 该 5mΩ 是否为主电流路径 |
