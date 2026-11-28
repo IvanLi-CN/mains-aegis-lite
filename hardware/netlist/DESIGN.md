@@ -71,11 +71,15 @@
 
 **第 3、4 触点**：`FAN_VCC` 由前面板 `SY6280AAC` 负载开关从 `+5V` 产生，送到电源板 `ZX-MX1.25-3PLT` 第 1 脚；测速 `FAN_TACH` 由该座第 2 脚回到前面板 `GPIO35`，前面板侧 10kΩ 上拉到 `3V3`。电源板侧不产生风扇电源、不加上拉。详见 `DESIGN-panel.md` §8。
 
-**第 5 触点 `VAP_CTL`**：前面板 `GPIO2` 送电源板，驱动 `NX7002BKWX` 栅极。该触点只在「`0Ω` 跳线不装」配置下有效；跳线装时该脚由 `CMPOUT` 直接控制，`NX7002BKWX` 应不装。两种配置见 `DESIGN-power.md` §2.9。
+**第 5 触点 `VAP`**：两端名字不同——电源板侧是 `VAP`，前面板侧是 `VAP_CTL`，同一根线。它接 `BQ25730RSNR` 的 `OTG/VAP/FRS`（第 5 脚）。
 
-触点名沿用网表里的 `VAP_CTL`，但它驱动的是 `BQ25730RSNR` 的 `OTG/VAP/FRS`（第 5 脚），不是 `VAP` 专用：`OTG_VAP_MODE = 1b`（复位值）时该脚使能 `OTG`/`FRS`，只有写 `0b` 才是 `VAP`。即本板默认配置下，`GPIO2` 是「反向供电总开关」，不是储能缓冲开关。`VAP` 与 `OTG`/`FRS` 由同一位寄存器二选一，不能同时用；详见 `DESIGN-power.md` §2.9a。
+本版网表已删除 `NX7002BKWX`，该触点因此不再经 MOS 隔离，而是**与电源板的 `CMPOUT` 直接并接在同一节点**（`CMPOUT` 经 `R11` `0Ω` 到 `VAP`，`R10` 10kΩ 上拉到 `3V3`）。两路都是输出：`CMPOUT` 开漏、`GPIO2` 推挽。
 
-该触点的含义随工作模式而变：`VBUS` 输出模式（`VBUS` 座输出）下它是反向供电总开关；`VOUT` 输出模式（`VOUT` 座输出）下固件把 `EN_FRS`/`EN_OTG` 都写 `0b`，而 `OTG_VAP_MODE` 保持 `1b`，于是这根引脚在 `VOUT` 输出模式完全惰性——`GPIO2` 与 `CMPOUT` 都改变不了任何东西。`VOUT` 输出模式不需要反向供电，这是有意的。模式划分见 `DESIGN-power.md` §一，寄存器依据见 `DESIGN-power.md` §5.1。
+由此带来一条固件硬约束：`GPIO2` **不得在 `CMPOUT` 拉低时推挽输出高**，否则两路对拉，电流只受两边输出阻抗限制（约 34mA），而 `CMPOUT` 的额定只有 5mA。`VOUT` 输出模式下 `CMPOUT` 恒低，`GPIO2` 必须输出低或设为高阻输入；`VBUS` 输出模式下 `CMPOUT` 随 `VIN` 翻转，`GPIO2` 必须保持高阻。详见 `DESIGN-power.md` §2.9。
+
+`VAP` 与 `OTG`/`FRS` 由 `OTG_VAP_MODE`（REG0x34 第 5 位）二选一：`1b`（复位值）时该脚使能 `OTG`/`FRS`，写 `0b` 才是 `VAP` 的 EN/DIS。本板取 `1b`。
+
+该触点的含义随工作模式而变：`VBUS` 输出模式（`VBUS` 座输出）下它是反向供电总开关；`VOUT` 输出模式（`VOUT` 座输出）下固件把 `EN_FRS`/`EN_OTG` 都写 `0b`，而 `OTG_VAP_MODE` 保持 `1b`，于是这根引脚在 `VOUT` 输出模式完全惰性。`VOUT` 输出模式不需要反向供电，这是有意的。模式划分见 `DESIGN-power.md` §一，寄存器依据见 `DESIGN-power.md` §5.1。
 
 **第 6 触点 `INT`**：电源板侧成员是 `BQ25730RSNR` 的 `PROCHOT#`（第 11 脚，开漏低有效）与 `INA226AIDGSR` 的 `Alert`（第 3 脚，开漏）。前面板侧名 `I2C1_INT`，成员是该触点、`4D02WGF4701TCE` 的一只 4.7k 上拉 `3V3`、`GPIO33`。两路输出并在一根线上，主机只能收到合并电平。
 
