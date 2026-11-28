@@ -75,7 +75,7 @@
 
 触点名沿用网表里的 `VAP_CTL`，但它驱动的是 `BQ25730RSNR` 的 `OTG/VAP/FRS`（第 5 脚），不是 `VAP` 专用：`OTG_VAP_MODE = 1b`（复位值）时该脚使能 `OTG`/`FRS`，只有写 `0b` 才是 `VAP`。即本板默认配置下，`GPIO2` 是「反向供电总开关」，不是储能缓冲开关。`VAP` 与 `OTG`/`FRS` 由同一位寄存器二选一，不能同时用；详见 `DESIGN-power.md` §2.9a。
 
-该触点的含义随工作模式而变：模式 2（`VBUS` 座输出）下它是反向供电总开关；模式 1（`VOUT` 座输出）下固件把 `EN_FRS`/`EN_OTG` 都写 `0b`，而 `OTG_VAP_MODE` 保持 `1b`，于是这根引脚在模式 1 完全惰性——`GPIO2` 与 `CMPOUT` 都改变不了任何东西。模式 1 不需要反向供电，这是有意的。模式划分见 `DESIGN-power.md` §一，寄存器依据见 `REVIEW.md` P-3。
+该触点的含义随工作模式而变：`VBUS` 输出模式（`VBUS` 座输出）下它是反向供电总开关；`VOUT` 输出模式（`VOUT` 座输出）下固件把 `EN_FRS`/`EN_OTG` 都写 `0b`，而 `OTG_VAP_MODE` 保持 `1b`，于是这根引脚在 `VOUT` 输出模式完全惰性——`GPIO2` 与 `CMPOUT` 都改变不了任何东西。`VOUT` 输出模式不需要反向供电，这是有意的。模式划分见 `DESIGN-power.md` §一，寄存器依据见 `REVIEW.md` P-3。
 
 **第 6 触点 `INT`**：电源板侧成员是 `BQ25730RSNR` 的 `PROCHOT#`（第 11 脚，开漏低有效）与 `INA226AIDGSR` 的 `Alert`（第 3 脚，开漏）。前面板侧名 `I2C1_INT`，成员是该触点、`4D02WGF4701TCE` 的一只 4.7k 上拉 `3V3`、`GPIO33`。两路输出并在一根线上，主机只能收到合并电平。
 
