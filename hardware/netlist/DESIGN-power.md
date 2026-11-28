@@ -186,13 +186,15 @@ DC1 (VOUT) ──[SMBJ22A]── 挂在 R19 之后 ──> VOUT = VSYS 经 5mΩ 
 
 `CMPIN` 节点无对地电容，分压源阻抗 $130k \parallel 15k \approx 13.5\,k\Omega$。`ADCCMPIN`（REG0x2A，LSB 12mV，折合 `VIN` 116mV/LSB，满量程 29.6V）读数会带开关噪声，但不影响比较器判定。
 
-### 2.9a 反向供电与储能：`OTG`、`FRS`、`VAP` 的关系
+### 2.9a 掉电不跌落：`FRS` 是机制，1707µF 是缓冲
 
-本芯片的 `OTG` 是**变换器工作模式**，不是 USB OTG 协议：把电池侧的能量送到 `VBUS`，输出由 `OTGVoltage`（3–24V，8mV 步进）与 `OTGCurrent`（100mA 步进）设定（§8.3.9）。它不需要 CC 线、不需要 PD 协商，也不需要任何 USB 身份识别，`DC112-2.0-T` 这种 DC 座一样能用。产品「不使用 USB OTG 功能」若指不用 USB 协议那一层，与本文不冲突；只要还从电池往 `DC3` 送电，用的就是 `OTG` 模式。
+目标是「`DC2` 掉电时，`DC3` 上的负载看不到跌落」。要做成这件事，充电器必须在 `VBUS` 电容的电压跌到负载下限之前，从正向（sink）翻成反向（source）。这颗芯片上干这件事的**只有 `FRS`**：§8.3.3 原文即「quickly swaps from power sink role to power source role … without dropping VBUS voltage」。
 
-`FRS` 不是 `OTG` 之外的另一条路，而是**进入 `OTG` 的触发方式**。§8.3.3 原文：
+但 `FRS` 本身**不保证零跌落**，零跌落得靠配套条件：`VBUS` 必须已有足够的储能撑过切换，且目标电压必须等于切换前电压。后者是本板最容易漏掉的一环，见 §「不跌落的关键」。
 
-> Fast Role Swap (FRS) means charger quickly swaps from power sink role to power source role to provide an **OTG output voltage** to accessories when the original power source is disconnected. This feature is defined to transfer the charger **from forward mode to OTG mode** quickly without dropping VBUS voltage …
+本板第一个条件天然满足：1707µF 在 2A 负载下每毫秒只跌 0.59V，切换窗口是百微秒级（§「时间预算」）。
+
+`OTG` 是**变换器工作模式**（电池 → `VBUS`），不是 USB 协议层：输出由 `OTGVoltage`（3–24V，8mV 步进）与 `OTGCurrent`（100mA 步进）设定（§8.3.9），不需要 CC/PD/身份识别，`DC112-2.0-T` 这种 DC 座一样能用。`FRS` 切换完成后的稳态就是 `OTG` 模式，两者不冲突：用 `FRS` 触发，用 `OTG` 的电压/限流设定稳态输出。
 
 `OTG/VAP/FRS` 是同一个引脚，由 `OTG_VAP_MODE`（REG0x34 第 5 位）决定它控制谁：
 
@@ -202,44 +204,116 @@ DC1 (VOUT) ──[SMBJ22A]── 挂在 R19 之后 ──> VOUT = VSYS 经 5mΩ 
 | `1b` | `EN_FRS`（REG0x3E 第 0 位），且须在正向运行时已为高 | `FRS`：从正向直接切到 `OTG`，`VBUS` 不掉 |
 | `0b` | 无附加位，引脚直接 EN/DIS | `VAP`：`VBUS` 电容储能，`VSYS` 塌陷时放回 `VSYS`。`EN_VBUS_VAP`（REG0x34 第 6 位）只用于未公开的模式 2/3，不是本行的前提 |
 
-三者不是并列的三个功能，是**一个引脚 + 两个寄存器位**的组合；`FRS` 的稳态就是 `OTG`。因此「用 `FRS`、不用 `OTG`」在芯片上没有对应配置——真要给 `DC3` 送电，`OTG` 模式必然在跑。产品侧的「不做 USB OTG」应理解为不做 USB 协议层（CC/PD/角色协商），而不是不用这个变换器模式。
+三者不是并列的三个功能，是**一个引脚 + 两个寄存器位**的组合。前两行都是能量从电池流向 `VBUS`（对外供电）：`FRS` 只是换了一个更快的触发入口。只有第三行方向相反。
 
-同一张表也给出一个硬约束：**`VAP` 与 `FRS` 不能同时由引脚使能**。`OTG_VAP_MODE` 只有一位，`0b` 时该脚控 `VAP`，`1b` 时控 `OTG`/`FRS`，非此即彼。若两者都要，只能指望未公开的「VAP operation mode 2&3」（`EN_VBUS_VAP = 1b` 那条路），其寄存器语义手册未给。
+本板要的是**第一/第二行**（`OTG_VAP_MODE = 1b`，`FRS` 触发、`OTG` 稳态），不是第三行。理由见 §「为什么 `VAP` 不是这条路径」。
+
+**`VAP` 与 `OTG`/`FRS` 不能同时由引脚使能**：`OTG_VAP_MODE` 只有一位，`0b` 时该脚控 `VAP`，`1b` 时控 `OTG`/`FRS`，非此即彼。如果两者都要，只能指望未公开的「VAP operation mode 2&3」（`EN_VBUS_VAP = 1b`），其寄存器语义手册未给。
 
 **`EN_LWPWR` 前提**：低功耗模式（复位 `1b`）下 `REGN` 关闭，功率级无栅驱动，`OTG`/`FRS` 都不工作；`REGN` 同时是配置甲第 5 脚上拉的电源。任何反向供电前必须先写 `EN_LWPWR = 0b`（性能模式，`REGN` 开启）。代价是仅电池静态电流从低功耗的 22µA（典型，`EN_PROCHOT_LPWR = 0b`）跳到 **880µA**（典型，性能模式、`REGN` 开、`PSYS` 禁用；`Table 7.5`）。若希望「永远保持反向供电可用」，这 880µA 就是常驻开销：约 21mAh/天，占 4Ah 电池的 0.5%/天（按 880µA 算术得出）。
 
 **`EN_OTG_BIGCAP` 前提**：1707µF 是 `EN_OTG_BIGCAP`（REG0x35 第 0 位）判据「33µF」的 52 倍。该位只声明「补偿大于 33µF 的 `VBUS` 有效电容」，复位 `0b` 按小电容整定。只要走 `OTG`（含 `FRS` 的稳态）就必须置 `1b`，且 52 倍本身无手册数据，只能实测（`REVIEW.md` P-1）。
 
-#### `FRS` 在本板上的四个硬约束
+#### 不跌落的关键：让 `OTGVoltage` 实时跟踪 `ADCVBUS`
 
-1. **没有公开时序数据**。`BQ25730` 全文对 `FRS` 只有 §8.3.3 一段定性描述、引脚说明、`EN_FRS` 一位和一张 `Figure 9-21`；没有切换时间、没有 `VBUS` 跌落门限、没有负载条件，末尾直接写「Please contact factory for more detail information about FRS mode」。拿它当产品指标前必须找 TI 拿数据或实测。
-2. **`EN_FRS` 与 `EN_OTG` 的关系未定义**。引脚说明只列「`OTG_VAP_MODE = 1b` 且 `EN_FRS = 1b` → `FRS`」，§8.3.9 只列「`OTG_VAP_MODE = 1b` 且 `EN_OTG = 1b` → `OTG`」。两位同时置 `1b` 时谁优先、`FRS` 切换后的稳态是否需要 `EN_OTG` 支撑，手册都没写。必须向 TI 确认，不能靠猜。
-3. **`FRS` 不能代替 `OTG` 起动转换器**。引脚说明的原话是「enable FRS mode **in forward operation**」——`FRS` 的起点必须是正向运行，即 `DC2`/`DC3` 上本来就有源在供电。若设备一直靠电池运行、`DC3` 上从来没有适配器，就不存在「正向运行」这个起点，`FRS` 无法把转换器拉起来；这种工况手册只给了普通 `OTG` 起动路径（§8.3.9）。于是 `FRS` 方案大概率也要 `EN_OTG = 1b`，而两位共存的行为未定义——这正是第 2 条必须问 TI 的实际原因，不是学究式疑问。（[推断] 两位置位后的优先级无手册依据）
-4. **`DC3` 双用途、无在位检测**。本板唯一的存在信号是 `CMPIN` 看 `DC2`；`DC3` 直连 `VBUS`，`DC112-2.0-T` 只有两个触点，没有插入检测脚。所以引脚为高只能表达「`DC2` 不在」，不能表达「`DC3` 上没有适配器」。
+TI 在 E2E 上把这个机理讲得很清楚（答主 `Angelo Zhang87`，原帖是 12V 非 USB 应用，工况与本板同类）：
 
-第 3、4 条合起来给出四种工况。但先要认清一个手册空白：**`FRS` 是「引脚上的跳变」还是「引脚为高的电平」，手册没说清**。引脚说明用「pulling high」，§8.3.3 用「original power source is disconnected」，两者指向不同实现。两种读法给的结论完全不同：
+> for FRS, VBUS is initially present, and the converter is already switching. The adapter is then unplugged from VBUS, so FRS activates and quickly swaps the converter from forward mode to OTG mode. **If VBUS > VOTG at the beginning, then the converter shuts down and waits for VBUS to drop down to VOTG.** Once this happens, the converter resumes switching in order to maintain VBUS at VOTG. This happens very quickly (typically in the hundreds of us, although the exact time depends on how long VBUS takes to drop down to VOTG).
 
-- 按**边沿**读：只有「`DC2` 被拔」会产生上升沿（`CMPOUT` 释放，`VBUS` 仍被 1707µF 维持），`FRS` 有合法窗口；「`DC3` 被拔」时第 5 脚早已为高、没有沿，退回普通 `OTG` 的 3.2V 门槛。
-- 按**电平**读：只要 `DC2` 不在、第 5 脚为高，正处于正向运行的充电器就会切到 `OTG`。那么「先插 `DC3` 适配器、`DC2` 一直空」也会触发 `FRS`，而 `OTGVoltage` 高于该适配器电压时就是倒灌。
+即：`FRS` **不会把 `VBUS` 抬到目标值**，它只在 `VBUS` 跌到 `OTGVoltage` 时才接手。因此跌落深度就等于「适配器电压 − `OTGVoltage`」：
 
-配置甲因此对 `DC3` 工况的语义是不确定的，不是「已验证可用」。下面的表按工况列事实，两种读法都标明。
+| `OTGVoltage` 相对切换前 `VBUS` | 实际跌落 |
+|---|---|
+| 相等 | 不跌，只有检测延迟（百微秒级） |
+| 低 ΔV | 先跌 ΔV，耗时 $C\Delta V/I$ |
+| 高 | 接手后往上拉，向 `DC3` 侧过压/倒灌 |
 
-| `DC2` | `DC3` | 引脚 | 实际发生的 |
-|---|---|---|---|
-| 在 | 适配器或负载 | 低 | 正向充电/直通，`OTG` 不启动 |
-| 不在 | 空或负载，且此前无源 | 高 | 没有正向运行可切，`FRS` 不成立；`VBUS = 0 < VVBUS_CONVENZ`，普通 `OTG` 在条件满足 15ms 后启动（§8.3.9），`DC3` 站起来 |
-| 不在 | 适配器刚被拔掉 | 高 | `FRS` 的正经用途：从正向直接切到 `OTG`，`VBUS` 不掉，符合设计意图 |
-| 不在 | **适配器仍在位** | 高 | 仅在 `EN_FRS = 1b` 时有意义（复位 `0b` 时不走 `FRS`）。手册只说「original power source is disconnected」时切换，没有说引脚为高而源仍在位时会怎样。若以引脚电平就地切换，`OTGVoltage` 高于该适配器电压就会**向适配器倒灌**；若只在 `VBUS` 塌陷时切换，则退化为待机。两种读法都无公开依据 |
+所以「不跌落」不是靠 `FRS` 本身，而是靠**把 `OTGVoltage` 跟踪到当前 `VBUS` 上**。做法：进入正向运行后周期读取 `ADCVBUS`（REG0x27/0x26，LSB 96mV），把该值写进 `OTGVoltage`（8mV LSB）。跟踪误差 = 96mV 量化 + 适配器容差，跌落在 0.1V 量级，对 `DC3` 负载无影响。
 
-因此 `OTGVoltage` 的约束取决于 `FRS` 语义，而语义没有公开：按「电平即切换」读，它必须不高于 `DC3` 上可能出现的任何适配器电压；按「源消失才切换」读，这条约束消失，只剩「等于负载需要的电压」。两种读法都要求它不能停在复位值 20V——除非负载确实是 20V 设备。`DC3` 适配器电压范围又无任何约束（`SMBJ22A` 只把浪涌钳到 22V 级），要同时满足「拔了能给负载供电」与「插着不倒灌」，必须先有 `DC3` 在位或电压比较手段；现有网表没有。
+这条 `OTGVoltage = ADCVBUS` 的规则解决两件事：
 
-配置甲的结构性限制在此显形：`CMPOUT` 只在 `DC2` 消失时拉高，它既不能分辨 `DC3` 上有无适配器，也不能在 `DC2` 在场时提前把引脚置为「已武装」。若改用配置乙，`GPIO2` 可由固件按 `ADCVBUS` 读数决定何时拉高，是唯一能规避倒灌的入口。
+1. **单源时不跌落**：换源点正好等于原电压。
+2. **不依赖复位值**：无需假定 20V。
 
-另一个常被误读的点：配置甲**不是「无固件」方案**。它只省掉控制引脚那一根线，仍要求固件写 `EN_LWPWR = 0b`、`OTGVoltage`、`OTGCurrent`、`EN_OTG_BIGCAP = 1b`，走普通 `OTG` 时还要 `EN_OTG = 1b`。上电复位后 `EN_LWPWR = 1b` → `REGN` 关闭 → `R10` 的上拉源 `CHRG_VDDA` 不存在，第 5 脚即使被 `CMPOUT` 释放也抬不起来；`EN_OTG` 又是 `0b`。所以出厂未写寄存器时，两个方案都不会反向供电，区别只在「谁来给引脚电平」。
+它**不能**解决双源倒灌：`ADCVBUS` 读到的是两个适配器中**高的那个**，拔掉它之后剩低的那个，`VOTG` 就偏高了。这一限制见 §「`FRS` 在本板上的三个真实约束」后的工况表。
+
+`ADCVBUS` 需要 `EN_ADC_VBUS = 1b`（REG0x3A 第 6 位，复位 `0b`）+ `ADC_CONV = 1b` 连续转换（REG0x3B 第 7 位，每秒一组）才有效，且 `EN_LWPWR = 0b`。
+
+一个必须接受的代价：**跟踪是离散的**。若适配器电压在两次采样之间跳变（例如换了一个 12V 适配器而固件还停在 19V），那一次拔电就会跌到旧值。要求「任何一次拔电都不跌」则跟踪周期必须快于用户换适配器的速度，1s 的 `ADC_CONV` 连续模式足够。
+
+#### 配置甲恰好就是 TI 要求的时序
+
+手册没写清的两点，TI 在同一个 E2E 帖里答了（答主 `Angelo Zhang87`）：
+
+> If EN_FRS = 1 and the adapter is removed, and then the OTG/VAP/FRS pin is pulled high, then the EN_OTG bit is set to 1 automatically, and the converter begins switching in OTG mode.
+>
+> For FRS, please follow this sequence of steps **every time** you switch roles from forward mode to OTG mode. In other words, please pull the OTG/VAP/FRS pin **low**, then set the OTG_VAP_MODE and EN_FRS bits appropriately, and finally pull the OTG/VAP/FRS pin **high** again when you wish to re-enable FRS next time.
+
+这两句把悬而未决的问题全部结案：
+
+| 问题 | TI 答复 | 对本板的意义 |
+|---|---|---|
+| `EN_FRS = 1` 时还要不要 `EN_OTG` | **不要**，芯片自己置 `EN_OTG` | 清单里 `EN_OTG` 对 `FRS` 方案可写可不写 |
+| 触发是边沿还是电平 | **每次都要先低后高** | 引脚必须能回到低电平才能重新武装 |
+| `OTG_VAP_MODE`/`EN_FRS` 何时写 | 必须在引脚为**低**时写 | 固件在正向运行时写，那时引脚正好低 |
+| 时序精度 | 百微秒级，取决于 `VBUS` 跌到 `VOTG` 的时长 | 与 0.586V/ms·A 的预算匹配 |
+
+配置甲（`CMPOUT` 经 `R11` 直驱第 5 脚）**天然满足这套时序，不需要固件参与**：
+
+| 事件 | 第 5 脚 | 是否满足 TI 要求 |
+|---|---|---|
+| `DC2` 插着、正向运行 | `CMPOUT` 低（`CMP_POL = 0b`） | 满足「先低」；固件此时写 `OTG_VAP_MODE`/`EN_FRS` |
+| `DC2` 被拔 | `CMPOUT` 释放 → 上升沿，`VBUS` 仍被 1707µF 维持 | 满足「再高」，且处于正向运行 |
+| `DC2` 插回 | `CMPOUT` 拉低 | 自动重新武装，下一次拔电又能触发 |
+
+即：**配置甲的硬件穷举了「先低后高」的循环，比软件方案更可靠。** 这是本文之前误判为「语义未定」的那一条，实际上是设计上最巧的一处。
+
+#### `FRS` 在本板上的三个真实约束
+
+1. **时序数据仍不公开**。手册只给「百微秒级」这个量级（TI 原话「typically in the hundreds of us」），没给最大值、没给负载条件。拿它当产品指标前仍需实测。
+2. **`FRS` 不能代替 `OTG` 起动转换器**。引脚说明的原话是「enable FRS mode **in forward operation**」——`FRS` 的起点必须是正向运行。设备一直靠电池运行、`DC3` 上从未有过适配器时，没有正向运行可切，必须靠普通 `OTG`（§8.3.9）。两种工况共存，所以 `EN_OTG` 仍建议 `1b`（TI 说 FRS 会自动置位，但显式置位不影响正向行为）。
+3. **`DC3` 双用途、无在位检测**。本板唯一的存在信号是 `CMPIN` 看 `DC2`；`DC3` 直连 `VBUS`，`DC112-2.0-T` 只有两个触点，没有插入检测脚。所以第 5 脚为高只能表达「`DC2` 不在」，不能表达「`DC3` 上没有适配器」。
+
+第 3 条在本板有两种后果，取决于 `DC3` 上剩余源与 `VOTG` 的大小关系：高于 `VOTG` 时安全（不接管），低于 `VOTG` 时倒灌。下面是完整分类。
+
+五种工况的实际行为。关键是 `FRS` 的判决全部落在「`VBUS` 相对 `VOTG`」上：
+
+| `DC2` | `DC3` | 第 5 脚 | `VBUS` 与 `VOTG` | 实际发生的 |
+|---|---|---|---|---|
+| 在 | 适配器或负载 | 低 | — | 正向充电/直通，`FRS` 不触发 |
+| 不在 | 空或负载，且此前无源 | 高 | `VBUS = 0 < VOTG` | 没有正向运行可切，`FRS` 不成立；普通 `OTG` 15ms 后启动（§8.3.9） |
+| 不在 | 适配器刚被拔掉 | 高（上升沿） | `VBUS` 跌到 `VOTG` 时接手 | `FRS` 的正经用途，跌落量 = 两者差值（跟踪正确时为 0） |
+| 不在 | **剩余源 > `VOTG`** | 高 | `VBUS > VOTG` | 按 TI 原话「shuts down and waits」——**不接管也不倒灌**，剩余源继续供电 |
+| 不在 | **剩余源 < `VOTG`** | 高 | `VBUS < VOTG` | 转换器**立即开关并把 `VBUS` 抬到 `VOTG`**，差额全部压在剩余源上 → **倒灌** |
+
+最后两行必须分开看。先前的判断「`FRS` 不会向仍在位的源反推」只对上一行成立。下一行是真实危险：`DC3` 插着 12V 适配器而 `VOTG = 20V` 时，`DC2` 一拔，转换器就把 `VBUS` 往 20V 推，8V 压差全部加在 12V 适配器的输出端。
+
+更隐蔽的是**双适配器同时在线**的情形：`DC2` 接 20V、`DC3` 接 12V 时 `VBUS = 20V`（高的那个胜出），跟踪逻辑把 `VOTG` 写成 20V；一旦拔掉 `DC2`，`VBUS` 跌到 12V，而 `VOTG` 仍是 20V → 立即倒灌 `DC3` 的 12V 适配器。这一情形与「`DC3` 无源」在 `CMPOUT` 看来完全一样，现有硬件无法区分。
+
+因此 `DC3` 兼作输入与输出时，「跟踪 `ADCVBUS`」并不能免除倒灌风险：跟踪得到的是**当时最高的源**，而不是**剩余的那个源**。要真正消除，必须在拉高第 5 脚前确认「`DC3` 无源」或「剩余源电压 ≥ `VOTG`」，这只有配置乙（固件控制）能做到，且需要 `DC3` 侧检测。
+
+但配置甲**不是「无固件」方案**。它省掉的只是「谁来拉这根线」，仍要求固件写 `EN_LWPWR = 0b`、`OTGVoltage`（且要跟踪 `ADCVBUS`）、`OTGCurrent`、`EN_FRS = 1b`、`EN_OTG_BIGCAP = 1b`。上电复位后 `EN_LWPWR = 1b` → `REGN` 关闭 → `R10` 的上拉源 `CHRG_VDDA` 不存在，第 5 脚即使被 `CMPOUT` 释放也抬不起来。所以出厂未写寄存器时，两个方案都不反向供电。
 
 **网名遗留**：配置乙的控制网络在网表里叫 `VAP_CTL`，实际驱动的是 `OTG/VAP/FRS` 引脚。按本节结论，`VAP` 既不对外供电、也不能与 `FRS` 同时由引脚使能，所以 `VAP_CTL` 这个名字只在「用 `VAP` 做 `VSYS` 尖峰缓冲」的方案下才准确；走 `OTG`/`FRS` 时应理解为 `OTG_CTL`。改名要动三块板的网表与 `DESIGN.md` 的连接器表，暂不动，但在固件与测试文档里必须按实际功能称呼它。
 
-#### `OTG` 入口门槛（仅普通 `OTG`，`FRS` 不走这条）
+#### 时间预算：1707µF 在这条路径上是资产
+
+`FRS` 期间 `VBUS` 的压降速率就是 $dV/dt = I/C$。$C = 1707\,\mu F$，所以**每安培 0.586 V/ms**：
+
+| `DC3` 负载电流 | 跌 1V | 20V → 12V | 20V → 5V |
+|---|---|---|---|
+| 0.5A | 3.4ms | 27ms | 51ms |
+| 1A | 1.7ms | 13.7ms | 25.6ms |
+| 2A | 0.85ms | 6.8ms | 12.8ms |
+| 3A | 0.57ms | 4.6ms | 8.5ms |
+
+USB-PD 给 `FRS` 规定的角色切换窗口是百微秒量级（具体值以 PD 规范为准，`BQ25730` 手册不给）。即使按 2A、要求 `VBUS` 不低于 12V，也有 6.8ms 预算，余量在十倍以上。**所以「不跌落」在能量上是成立的**，1707µF 在这条路径上是余量的来源，不是拖累。
+
+若负载不挂在 `DC3`（例如正常 UPS 工况，负载在 `VSYS`/`DC1`），`VBUS` 就没有放电通路，只剩漏电与芯片自身偏置，`FRS` 窗口实际上是无限的。
+
+反过来说，**只有「`DC3` 空载时想主动让 `DC3` 出电」这个场景**才需要等电容放电，见 §「`OTG` 入口门槛」；它与「不跌落」是两件事，不要混。
+
+#### `OTG` 入口门槛（仅普通 `OTG`，与 `FRS` 无关）
 
 §8.3.9 的使能步骤第一条即「`VBUS` is below `VVBUS_CONVENZ`」（2.9/3.2/3.5V，下降沿）。`VBUS` 高于该值时转换器不启动，等它跌下去再升压。本板 `VBUS` 侧 1707µF，$C\,dV/dt$ 得：
 
@@ -252,46 +326,54 @@ DC1 (VOUT) ──[SMBJ22A]── 挂在 R19 之后 ──> VOUT = VSYS 经 5mΩ 
 
 空载那行只有量级意义：`0.01CV` 是上限值，实际漏电常低一个数量级，对应数分钟到十余分钟。
 
-`FRS` 绕过这条门槛，但代价相同：目标电压若低于当前 `VBUS`，转换器仍要等 `VBUS` 跌到 `OTGVoltage`（TI E2E 原话：「If VBUS > VOTG at the beginning, then the converter shuts down and waits for VBUS to drop down to VOTG」）。**只有 `OTGVoltage` ≈ 适配器电压时，`FRS` 才是真正的无缝接管**；20V 输入配 5V 输出仍是「先掉到 5V 再说」。复位值 `OTGVoltage = 0x09C4` 正好是 20.0V，与 20V 级适配器一致，这是本板唯一不用改就能用的巧合，但仍要显式写入，不要依赖复位。
+`FRS` 与 `VVBUS_CONVENZ` 的关系已由 TI 说清：`FRS` **不是**绕过这道门槛，而是在 `VBUS` 跌到 `VOTG` 时由正向直接接手（「shuts down and waits … Once this happens, the converter resumes switching」）。本质上两者共用同一个「`VBUS` 必须低于目标值」的前提，只是 `FRS` 不需等到 3.2V。**只有 `OTGVoltage` ≈ 适配器电压时，`FRS` 才真无缝**；20V 输入配 5V 输出仍是「先掉到 5V 再说」。
 
-这条门槛是**普通 `OTG`** 的硬保护：适配器把 `VBUS` 钳在 3.2V 以上时 `OTG` 根本不会启动，因此不可能向 `DC3` 侧适配器倒灌。`FRS` 不受此保护——它的定义就是「不等 `VBUS` 下跌」，所以「`DC3` 仍插着适配器」这个危险工况只存在于 `FRS`，不存在于普通 `OTG`。（[推断] `FRS` 绕过 `VVBUS_CONVENZ` 由 §8.3.3 的「without dropping VBUS voltage」推出，手册未逐条声明）
-
-**门槛只管启动、不管运行中插入**：`VVBUS_CONVENZ` 是下降沿判据，只在转换器尚未工作时起作用。若 `OTG` 已在 `DC3` 上输出 20V，此时再插一个 12V/19V 适配器到 `DC3`，适配器输出端直接面对 20V，就会被倒灌。手册没有描述这种「输出中插入源」的检测或退让行为，`VACOV` 阈值又在 26V 以上，不会触发。（[推断] `VACOV` 与 `VVBUS_CONVENZ` 的取值来自 `Table 7.5`，插入源后的行为无手册描述）因此 `DC3` 的双用途必须靠产品使用约束或硬件检测解决，不能指望芯片自己挡住。
+因此普通 `OTG`（等 3.2V）和 `FRS`（等 `VOTG`）一样，都不会向仍在位的源倒灌：两者的判决条件都是「`VBUS` 低于目标」，而适配器在位时这个条件永不成立。
 
 **不要用常接泄放电阻「加速」**：配置甲看不到 `DC3` 是否在位，泄放会在适配器供电时持续取电，也改变不了对打结果。
 
 **手册文字矛盾**：`IN_VAP`（REG0x21 第 5 位）的说明写「`0x32[5] = 0` 启用 `VAP`、`0x32[5] = 1` 禁用」。但 `0x32` 第 5 位是 `Q2_OCP`（`Q2` 过流阈值），与 `VAP` 无关；`0x34` 第 5 位才是 `OTG_VAP_MODE`。按上下文，该句指的应是 `OTG_VAP_MODE`，写作 `0x32` 是笔误。启用 `OTG` 模式时 `OTG_VAP_MODE = 1b`，与「禁用 `VAP`」的表述一致。
 
-#### `VAP` 的语义与手册空白
+#### 为什么 `VAP` 不是这条路径
 
-手册对 `VAP` 模式只给出两处定量定义，且都是**触发门槛**而非输出设定：
+`VAP` 的全名是 **Vmin Active Protection**，Intel 的 `VSYS` 最低电压保护特性，不是「掉电保持」特性。`BQ25720`（`BQ25730` 删掉了这段正文，但引脚与寄存器沿用）§9.3.2 把前提写得很死：
 
-- `VSYS_TH1`（REG0x36[7:2]）：「`VSYS` 低于该阈值时触发向 `VBUS` 放电」。
-- `VBUS_VAP_TH`（REG0x3F）：「`VAP` 模式下 `VBUS` 的 `PROCHOT` 告警门槛」。
+> **When only a battery powers the system and no external load is connected to the USB OTG port**, the BQ25720 provides the Vmin Active Protection (VAP) feature. In VAP operation, the BQ25720 first charges up the voltage of the input decoupling capacitors at VBUS to store a certain amount of energy. During the system peak power spike … The energy stored in the input capacitors will supplement the system, to prevent the system voltage from dropping below the minimum system voltage … highly recommended by Intel for the platforms with a **1S~2S** battery.
 
-能量方向由同族 `BQ25720`（SLUSDU3）§9.3.2 写明，`BQ25730` 只是删掉了这段正文：
+这段定义里有三个前提在 4S 本板上都不成立（无外部负载、`VSYS` 尖峰、1S~2S），所以 `VAP` 压根不是为这个场景设计的。但这不代表本板没有 `VSYS` 跌落风险：
 
-> When operating in battery only mode, high system peak power can cause the VSYS to drop below the minimum system voltage … the charger can be configured to store energy in the input capacitors by charging them up to a programmable voltage level. During these high system power spikes, the energy stored in the input capacitors will supplement the system …
+| 风险 | 现象 | 对应机制 |
+|---|---|---|
+| 适配器消失 | `VBUS` 掉，`DC3` 侧负载失电 | `FRS` + 跟踪式 `OTGVoltage` |
+| 电池内阻/走线压降 | `VSYS` 在尖峰负载下跌破 `VSYS_MIN` 12.3V，面板复位 | `VAP`（如果 4S 不在设计区间） |
 
-即 `VAP` = 先用电池把 `VBUS` 电容充到某个电压储存能量，`VSYS` 塌陷时再把这部分能量**放回 `VSYS`**。储能元件就是那 1707µF：
+第二个风险在本板是真实的：4S 电池、`VSYS_MIN` 12.3V，而 `PACK+` 在主电流路径上还串了保护板的 `NCEP3065QU` 对管和 1mΩ 采样电阻。重载时 `VSYS` 被拉低到 12.3V 并非不可能。
 
-| `VBUS` 充电电压 | 放到 3.2V 可释放能量 $\tfrac12 C(V_1^2-V_2^2)$ |
-|---|---|
-| 20V | 0.333J |
-| 16.8V（4S 满充） | 0.232J |
-| 12V | 0.114J |
+但 `VAP` 在 4S 下仍不能用：手册给的 `VSYS_TH1` 阈值范围是 3.2–9.5V（`Table 8-35`），最高 9.5V，够不到 12.3V。也就是说即使 `OTG_VAP_MODE = 0b` 开 `VAP`，触发点也永远低于 `VSYS_MIN`——系统早复位了。**这才是 `VAP` 在本板不可用的硬理由，不是能量方向。**
 
-0.11–0.33J 对百毫秒级的系统尖峰是有意义的，且是白送的（电容本来就在）。但这要求固件把 `VBUS` 主动充到这个电压，而**这个设定值在 `BQ25730` 手册里没有公布**：手册只给出 `VSYS_TH1`（`VSYS` 低于该值才放电）与 `VBUS_VAP_TH`（放电时的 `PROCHOT` 门槛），没有输出电压寄存器、没有限流寄存器；`BQ25720` 也只写到「programmable voltage level」并注明「Please contact factory for more detail information about VAP mode」。`EN_VBUS_VAP` 的说明又只提到「VAP operation mode 2&3」，模式 1/2/3 的定义同样未公开。
+若产品真需要 `VSYS` 尖峰支撑，正确做法是在 `VSYS` 上加大电容或用更大电流的电池，而不是指望 `VAP`。
 
-结论：`VAP` **不是**对外供电模式，不能用来给 `DC3` 上的设备供电；它只能当「`VSYS` 尖峰缓冲」，且这条路径目前无公开寄存器定义，属未验证功能。若产品需要向 `DC3` 侧输出稳定电压，只能用 `OTG` 模式：
+`VAP` 若能用，可释放的能量（仅作参考）：
 
-- `OTG_VAP_MODE = 1b` + `EN_OTG = 1b`，`OTG/VAP/FRS` 拉高；
-- `OTGVoltage` 设定目标电压（复位 `0x09C4` = 20.0V，必须改写）；
-- `OTGCurrent`（REG0x09 第 6:0 位）设定限流，LSB 100mA。复位值 `0x3C` = `111100b` = 3200+1600+800+400 = **6.0A**；按 5mΩ 输入采样，该域上限 12.7A。
+| `VBUS` 充电电压 | 放到 3.2V 可释放能量 $\tfrac12 C(V_1^2-V_2^2)$ | 6W 尖峰可撑 | 24W 尖峰可撑 |
+|---|---|---|---|
+| 20V | 0.333J | 55ms | 14ms |
+| 16.8V（4S 满充） | 0.232J | 39ms | 10ms |
+| 12V | 0.114J | 19ms | 4.8ms |
 
-这条路径的电压与限流都有明确寄存器，是唯一可定量设计的反向供电方式。
+这个量级对「`VSYS` 被 CPU 尖峰拉低」有用，对「`DC3` 要出电」无用——因为能量方向反了。而且它还要求固件把 `VBUS` 预充到某个电压，而这个**设定值在 `BQ25730` 手册里没有公布**：手册只给 `VSYS_TH1`（触发门槛）与 `VBUS_VAP_TH`（放电时的 `PROCHOT` 门槛），没有输出电压寄存器、没有限流寄存器；`BQ25720` 也只写「programmable voltage level」并注明「Please contact factory」。另有两个信号说明这只是振荡器级特性：`STAT_VAP_FAIL`（连续 7 次充 `VBUS` 失败即退出并锁存）、`STAT_EXIT_VAP`（退出时拉低 `PROCHOT`）。
 
-两条路径**不能同时启用**：`OTG_VAP_MODE` 一位二选一。产品若确实需要「`VSYS` 尖峰缓冲」，就要接受放弃对外供电；反之亦然。这不是可以通过多写几个寄存器绕过的限制。
+**若你要的确实是「`VBUS` 不跌落、尽快切出」，那就是 `FRS` + `OTG`，不是 `VAP`。** 具体写法：
+
+- `OTG_VAP_MODE = 1b`（复位值，即选 `OTG`/`FRS`，放弃 `VAP`）；
+- `EN_FRS = 1b`（REG0x3E[0]），且引脚在正向运行时已为高；
+- `OTGVoltage` = 目标电压（复位 `0x09C4` = 20.0V）；
+- `OTGCurrent`（REG0x09 第 6:0 位）设定限流，LSB 100mA。复位值 `0x3C` = **6.0A**；5mΩ 采样下该域上限 12.7A；
+- `EN_OTG_BIGCAP = 1b`，`EN_LWPWR = 0b`。
+
+若 `DC3` 空载、需要「主动出电」而不在乎切换时间，则用普通 `OTG`（`EN_OTG = 1b`，等 `VBUS` 跌到 `VVBUS_CONVENZ`）；这条路径的延时见上一节。
+
+**二选一不可避免**：`OTG_VAP_MODE` 只一位。要「掉电不跌落」就 `1b`（放弃 `VAP` 尖峰缓冲）；要 `VAP` 就 `0b`（放弃 `FRS` 与对外供电）。本产品的目标是前者。
 
 ### 2.10 `REGN` 与 `VDDA`
 
@@ -353,17 +435,19 @@ DC1 (VOUT) ──[SMBJ22A]── 挂在 R19 之后 ──> VOUT = VSYS 经 5mΩ 
 | `ChargeOption0`（0x00） | `EN_LWPWR`[7] | `1b` | 甲 **`0b`**（常驻）/ 乙按需 | 甲靠 `REGN` 拉高第 5 脚并驱动 `OTG` 功率级；低功耗下 `REGN` 关闭，故甲不能回低功耗，常驻 880µA（约 21mAh/天） |
 | `ChargeOption1`（0x31） | `EN_PROCHOT_LPWR`[6] | `0b` | `0b` | **保持复位值**：该通路阈值固定 1.2V，而电池供电时 `VIN=0`，置 `1b` 会使 `PROCHOT` 常态拉低 |
 | `ChargeOption3`（0x35） | `EN_OTG_BIGCAP`[0] | `0b`（<33µF） | **`1b`** | `VBUS` 侧 1707µF，远超 33µF；反向供电前必须置位 |
-| `ChargeOption3`（0x35） | `EN_OTG`[4] | `0b` | `OTG` 方案置 `1b` | `FRS` 方案是否也需要置位，手册未定义，须向 TI 确认 |
+| `ChargeOption3`（0x35） | `EN_OTG`[4] | `0b` | `1b`（两条路径都建议写） | TI 确认 `EN_FRS = 1b` 触发 `FRS` 时芯片会自动置 `EN_OTG`；显式置位不影响正向行为，且保证冷启动时普通 `OTG` 仍可用 |
 | `ChargeOption3`（0x34） | `OTG_VAP_MODE`[5] | `1b` | `OTG`/`FRS` 方案 `1b`；`VAP` 方案 `0b` | 一位两用，两方案互斥；`0b` 时该脚只控 `VAP`，不再控 `OTG`/`FRS` |
 | `ChargeOption3`（0x34） | `EN_VBUS_VAP`[6] | `0b` | 保持 `0b` | 只对未公开的 VAP 模式 2/3 有效；手册未说明它能否与 `EN_FRS` 并存，不能假定它是「同时开 `VAP` 与 `FRS`」的合法资格 |
-| `Vmin Active Protection`（0x3E） | `EN_FRS`[0] | `0b` | `FRS` 方案 `1b` | 启用后引脚才能在正向运行中触发快速切相；`OTG` 运行期间不得改写（0→1 会关断功率级约 200µs）；`EN_HIZ = 1b` 时必须保持 `0b` |
-| `ProchotOption0`（0x36） | `VSYS_TH1`[7:2] | `100000b`=6.4V | `VAP` 方案按 `VSYS_MIN` 下调 | 4S 下 6.4V 远低于 `VSYS_MIN` 12.3V，尖峰早已跌穿系统下限才触发，失去意义 |
-| `OTGVoltage`（0x07/0x06） | [13:2] | `0x09C4`=20.0V | **按目标改写** | 复位值 20V 会灌到 `DC3` 侧负载；反向供电前必须设定 |
+| `Vmin Active Protection`（0x3E） | `EN_FRS`[0] | `0b` | **`1b`** | 不写就永远走不到 `FRS`。必须在第 5 脚为**低**时写（TI E2E 明确）；`OTG` 运行期间不得改写（0→1 关断功率级约 200µs）；`EN_HIZ = 1b` 时必须保持 `0b` |
+| `ProchotOption0`（0x36） | `VSYS_TH1`[7:2] | `100000b`=6.4V | 不用改 | 只服务 `VAP`。本板不用 `VAP`（`VSYS_TH1` 上限 9.5V < `VSYS_MIN` 12.3V，开了也永不触发） |
+| `OTGVoltage`（0x07/0x06） | [13:2] | `0x09C4`=20.0V | **实时跟随 `ADCVBUS`** | `FRS` 在 `VBUS` 跌到该值时才接手，跌落深度 = 适配器电压 − 该值。固件在正向运行中周期写入当前 `ADCVBUS` 读数 |
 | `OTGCurrent`（0x09/0x08） | [6:0] | `0x3C`=6.0A | **按目标改写** | LSB 100mA，5mΩ 下上限 12.7A。复位 6A 在 20V 对应 120W，远超 `DC112-2.0-T` 与 4.7µH 的额定，必须按实际负载下压 |
 
 `RSNS_RAC` 与 `RSNS_RSR` 必须各自与实际电阻一致（§8.3.5 原文：`RSNS_RAC and RSNS_RSR bit status have to be consistent with practical resistors used in the system`）。
 
-**`VAP` 方案的 `VSYS_TH1` 必须改**：复位值随电池串数，4S 为 6.4V（`Table 8-35`）。本板 `VSYS_MIN` 复位 12.3V（4S，`Table 8-2`），系统在 12.3V 以下就算跌穿设计下限，而 `VAP` 要等到 6.4V 才动作。要让它真正接管，`VSYS_TH1` 应设在 `VSYS_MIN` 附近（如 12.0–12.3V），否则 `VSYS` 先被拉到 6V 级才放电，面板早已掉电复位。
+**`ADCVBUS` 通路必须同时打开**：`EN_ADC_VBUS = 1b`（REG0x3A 第 6 位，复位 `0b`）、`ADC_CONV = 1b`（REG0x3B 第 7 位，连续每秒一组）。不打开则 `OTGVoltage` 无法跟踪，`FRS` 会在错误的电压上接手。
+
+**`VSYS_TH1` 在本板无法设为有效值**：手册给的编码范围是 3.2–9.5V（`Table 8-35`，100mV 步进），本板 `VSYS_MIN` 复位 12.3V（4S）。最高档 9.5V 也低于 12.3V，所以 `VAP` 的触发点永远落在系统已复位之后。这是 `VAP` 在 4S 上不可用的硬边界。
 
 **地址说明**：手册把 16 位寄存器拆成两个 8 位 I²C 地址，低字节地址小 1。`ChargeOption1` 是 0x30/0x31 —— `CMP_REF`、`CMP_POL`、`CMP_DEG`、`EN_PROCHOT_LPWR` 在 **0x30**（低字节），`RSNS_RAC`、`RSNS_RSR` 在 **0x31**（高字节）。`ChargeOption3` 是 0x34/0x35 —— `OTG_VAP_MODE` 在 **0x34**，`EN_OTG`、`CMP_EN` 在 **0x35**。写入时必须两字节分开寻址，不能按单地址处理。
 
