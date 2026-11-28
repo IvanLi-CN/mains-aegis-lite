@@ -180,24 +180,37 @@ DC1 (VOUT) ──[SMBJ22A]── 挂在 R19 之后 ──> VOUT = VSYS 经 5mΩ 
 
 `CMPIN` 节点无对地电容，分压源阻抗 $130k \parallel 15k \approx 13.5\,k\Omega$。`ADCCMPIN`（REG0x2A，LSB 12mV，折合 `VIN` 116mV/LSB，满量程 29.6V）读数会带开关噪声，但不影响比较器判定。
 
-### 2.9a 反向供电（经 `VAP`）
+### 2.9a 反向供电：`OTG` 与 `VAP` 的区别
 
-产品不做 `OTG` 身份识别，但保留「从电池升压回 `VBUS`、给接在 `DC3` 上的设备供电」的能力。请求入口取决于 `R11` 配置：配置甲由 `CMPOUT` 直接给出，配置乙由面板 `GPIO2` 经 `Q6` 给出。
+产品不做 `OTG` 身份识别，但保留「从电池升压回 `VBUS`、给接在 `DC3` 上的设备供电」的能力。**这条路径只能是 `OTG`**：`VAP` 的能量方向是 `VBUS` → `VSYS`，不对外供电，见下。请求入口取决于 `R11` 配置：配置甲由 `CMPOUT` 直接给出，配置乙由面板 `GPIO2` 经 `Q6` 给出。
 
 `OTG/VAP/FRS` 是**纯输入脚**，两种模式二选一，由 `OTG_VAP_MODE`（REG0x34 第 5 位）决定：
 
 | `OTG_VAP_MODE` | 该脚为高的效果 | 附加条件 |
 |---|---|---|
 | `1b`（复位值） | 进入 `OTG` | 还需 `EN_OTG = 1b`（REG0x35 第 4 位），且 `VBUS < VVBUS_CONVENZ`（3.2V） |
-| `0b` | 进入 `VAP` | 还需 `EN_VBUS_VAP = 0`；阈值由 `VSYS_TH1`、`VBUS_VAP_TH` 定义 |
+| `0b` | 进入 `VAP` | `EN_VBUS_VAP`（REG0x34 第 6 位）只对未公开的「模式 2/3」有效；阈值由 `VSYS_TH1`、`VBUS_VAP_TH` 定义 |
 
 FRS 也在同一脚上（`EN_FRS`，REG0x3E 第 0 位，复位 `0b`），本设计不启用。
+
+**`OTG` 入口门槛**：§8.3.9 的使能步骤第一条即「`VBUS` is below `VVBUS_CONVENZ`」（2.9/3.2/3.5V，下降沿）。`VBUS` 高于该值时 `OTG` 不启动，转换器等到它跌下去再升压。本板 `VBUS` 侧 1707µF，拔掉 `DC3` 适配器后的启动延迟由放电电流决定，$C = 1707\,$µF、压差 16.8V（20V → 3.2V）：
+
+| `DC3` 侧放电电流 | 跌到 `VVBUS_CONVENZ` 所需时间 | 工况 |
+|---|---|---|
+| 1A | 29ms | 带载 |
+| 100mA | 287ms | 带载 |
+| 10mA | 2.9s | 轻载/待机 |
+| 0.33mA（电解漏电上限） | 87s | 空载，下限 |
+
+空载那一行只有量级意义：`0.01CV` 是电解漏电的上限值，实际漏电往往低一个数量级，对应数分钟到十余分钟。带载三行是硬结论。
+
+这条门槛顺带阻止了 `OTG` 与仍在位的 `DC3` 适配器对打：`DC3` 还插着适配器时 `VBUS` 被钳在上面，`OTG` 不会启动。**不要用常接泄放电阻「加速」**：配置甲看不到 `DC3` 是否在位，泄放会在 `DC3` 适配器供电时持续从它取电，也改变不了对打结果。需要确定性入口时序时用配置乙，由固件确认 `DC3` 空载后再拉高 `VAP_CTL`。
 
 **手册文字矛盾**：`IN_VAP`（REG0x21 第 5 位）的说明写「`0x32[5] = 0` 启用 `VAP`、`0x32[5] = 1` 禁用」。但 `0x32` 第 5 位是 `Q2_OCP`（`Q2` 过流阈值），与 `VAP` 无关；`0x34` 第 5 位才是 `OTG_VAP_MODE`。按上下文，该句指的应是 `OTG_VAP_MODE`，写作 `0x32` 是笔误。启用 `OTG` 模式时 `OTG_VAP_MODE = 1b`，与「禁用 `VAP`」的表述一致。
 
 **`EN_LWPWR` 前提**：低功耗模式（复位 `1b`）下 `REGN` 关闭，功率级无栅驱动，`OTG` 无法工作；`REGN` 同时是配置甲 `VAP` 上拉的电源。任何反向供电前都必须先写 `EN_LWPWR = 0b`。该模式仅电池时静态电流典型 880µA（`Table 7.5`）。
 
-- `VBUS` 侧约 1707µF，远超 `EN_OTG_BIGCAP`（REG0x35 第 0 位）复位 `0b` 所对应的「小于 33µF」。反向供电前必须写 `EN_OTG_BIGCAP = 1b`，且需实测确认 52 倍超出仍在环路能力内（`REVIEW.md` P-1）。
+**`EN_OTG_BIGCAP` 前提**：1707µF 是 `EN_OTG_BIGCAP`（REG0x35 第 0 位）判据「33µF」的 52 倍。复位 `0b` 按小电容整定环路，反向供电前必须写 `1b`，且 52 倍本身无手册数据，只能实测（`REVIEW.md` P-1）。
 
 #### `VAP` 的语义与手册空白
 
@@ -206,9 +219,21 @@ FRS 也在同一脚上（`EN_FRS`，REG0x3E 第 0 位，复位 `0b`），本设�
 - `VSYS_TH1`（REG0x36[7:2]）：「`VSYS` 低于该阈值时触发向 `VBUS` 放电」。
 - `VBUS_VAP_TH`（REG0x3F）：「`VAP` 模式下 `VBUS` 的 `PROCHOT` 告警门槛」。
 
-手册**没有**给出 `VAP` 模式的 `VBUS` 输出电压寄存器，也**没有**给出其输出限流寄存器。§8.3.9 的 `OTGVoltage`/`OTGCurrent` 明确写的是 `OTG` 模式。也就是说，`VAP` 看起来是「`VSYS` 塌陷时被动把电池能量放到 `VBUS`」的机制，而非可调压的供电模式。
+能量方向由同族 `BQ25720`（SLUSDU3）§9.3.2 写明，`BQ25730` 只是删掉了这段正文：
 
-因此**不能把 `VAP` 当作可编程反向供电来设计**。若产品需要向 `DC3` 侧输出稳定电压，应改用 `OTG` 模式：
+> When operating in battery only mode, high system peak power can cause the VSYS to drop below the minimum system voltage … the charger can be configured to store energy in the input capacitors by charging them up to a programmable voltage level. During these high system power spikes, the energy stored in the input capacitors will supplement the system …
+
+即 `VAP` = 先用电池把 `VBUS` 电容充到某个电压储存能量，`VSYS` 塌陷时再把这部分能量**放回 `VSYS`**。储能元件就是那 1707µF：
+
+| `VBUS` 充电电压 | 放到 3.2V 可释放能量 $\tfrac12 C(V_1^2-V_2^2)$ |
+|---|---|
+| 20V | 0.333J |
+| 16.8V（4S 满充） | 0.232J |
+| 12V | 0.114J |
+
+0.11–0.33J 对百毫秒级的系统尖峰是有意义的，且是白送的（电容本来就在）。但这要求固件把 `VBUS` 主动充到这个电压，而**这个设定值在 `BQ25730` 手册里没有公布**：手册只给出 `VSYS_TH1`（`VSYS` 低于该值才放电）与 `VBUS_VAP_TH`（放电时的 `PROCHOT` 门槛），没有输出电压寄存器、没有限流寄存器；`BQ25720` 也只写到「programmable voltage level」并注明「Please contact factory for more detail information about VAP mode」。`EN_VBUS_VAP` 的说明又只提到「VAP operation mode 2&3」，模式 1/2/3 的定义同样未公开。
+
+结论：`VAP` **不是**对外供电模式，不能用来给 `DC3` 上的设备供电；它只能当「`VSYS` 尖峰缓冲」，且这条路径目前无公开寄存器定义，属未验证功能。若产品需要向 `DC3` 侧输出稳定电压，只能用 `OTG` 模式：
 
 - `OTG_VAP_MODE = 1b` + `EN_OTG = 1b`，`OTG/VAP/FRS` 拉高；
 - `OTGVoltage` 设定目标电压（复位 `0x09C4` = 20.0V，必须改写）；
@@ -276,9 +301,11 @@ FRS 也在同一脚上（`EN_FRS`，REG0x3E 第 0 位，复位 `0b`），本设�
 | `ChargeOption0`（0x00） | `EN_LWPWR`[7] | `1b` | 甲 **`0b`** / 乙按需 | 甲靠 `REGN` 拉高 `VAP` 并驱动 `OTG` 功率级，低功耗下 `REGN` 关闭；乙仅在请求期间需要 |
 | `ChargeOption1`（0x31） | `EN_PROCHOT_LPWR`[6] | `0b` | `0b` | **保持复位值**：该通路阈值固定 1.2V，而电池供电时 `VIN=0`，置 `1b` 会使 `PROCHOT` 常态拉低 |
 | `ChargeOption3`（0x35） | `EN_OTG_BIGCAP`[0] | `0b`（<33µF） | **`1b`** | `VBUS` 侧 1707µF，远超 33µF；反向供电前必须置位 |
-| `ChargeOption3`（0x35） | `EN_OTG`[4] | `0b` | 按需 | 仅在用 `OTG` 模式反向供电时置 `1b`；用 `VAP` 模式则不必 |
-| `ChargeOption3`（0x34） | `OTG_VAP_MODE`[5] | `1b` | 按需 | `1b`→`OTG` 模式；`0b`→`VAP` 模式，需同时写 0x32[5]=0 |
+| `ChargeOption3`（0x35） | `EN_OTG`[4] | `0b` | 按需 | 只有 `OTG` 能对外供电，反向供电时置 `1b`；`VAP` 模式是内部尖峰缓冲，不需要它 |
+| `ChargeOption3`（0x34） | `OTG_VAP_MODE`[5] | `1b` | 保持 `1b` | `1b`→该脚控制 `OTG`；`0b`→控制 `VAP`（非对外供电模式） |
+| `ChargeOption3`（0x34） | `EN_VBUS_VAP`[6] | `0b` | 保持 `0b` | 只对未公开的 VAP 模式 2/3 有效 |
 | `OTGVoltage`（0x07/0x06） | [13:2] | `0x09C4`=20.0V | **按目标改写** | 复位值 20V 会灌到 `DC3` 侧负载；反向供电前必须设定 |
+| `OTGCurrent`（0x09/0x08） | [6:0] | `0x3C`=6.0A | **按目标改写** | LSB 100mA，5mΩ 下上限 12.7A。复位 6A 在 20V 对应 120W，远超 `DC112-2.0-T` 与 4.7µH 的额定，必须按实际负载下压 |
 
 `RSNS_RAC` 与 `RSNS_RSR` 必须各自与实际电阻一致（§8.3.5 原文：`RSNS_RAC and RSNS_RSR bit status have to be consistent with practical resistors used in the system`）。
 
