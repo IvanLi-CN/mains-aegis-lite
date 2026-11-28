@@ -25,8 +25,8 @@
 - 后果三：当前寄存器清单没有 `EN_FRS` 一项，只有 `EN_OTG`。不写 `EN_FRS = 1b` 就永远走不到 `FRS`，只能靠普通 `OTG` 等 `VBUS` 跌到 3.2V——那就不是「不跌落」。
 - 后果四：`OTGVoltage` 必须实时跟踪 `ADCVBUS`（LSB 96mV）。`FRS` 只在 `VBUS` 跌到 `VOTG` 时接手，所以停在复位 20V 而适配器是 12V 时根本不接管；适配器是 24V 时则在 20V 就接手，造成 4V 跌落。
 - 后果五：配置甲下 `DC2` 不在就第 5 脚常高，普通 `OTG` 在 `VBUS < 3.2V` 时无条件启动，**`DC3` 空载也带电**。这是「`DC3` 作为带电输出座」的设计意图，不是缺陷。
-- 后果八：`EN_OTG_BIGCAP`（REG0x35 b0）判据为 33µF，本板 52 倍；复位 `0b` 按小电容整定，置 `1b` 后也无 52 倍的验证数据。
-- 后果九：配置甲要求 `EN_LWPWR = 0b` 常驻（`REGN` 关闭则 `R10` 的上拉源 `CHRG_VDDA` 不存在），静态电流 22µA → 880µA，约 21mAh/天。配置甲不是无固件方案。
+- 后果六：`EN_OTG_BIGCAP`（REG0x35 b0）判据为 33µF，本板 52 倍；复位 `0b` 按小电容整定，置 `1b` 后也无 52 倍的验证数据。
+- 后果七：配置甲要求 `EN_LWPWR = 0b` 常驻（`REGN` 关闭则 `R10` 的上拉源 `CHRG_VDDA` 不存在），静态电流 22µA → 880µA，约 21mAh/天。配置甲不是无固件方案。
 - 处置：
   1. 寄存器：`EN_FRS = 1b`、`OTG_VAP_MODE = 1b`、`EN_OTG_BIGCAP = 1b`、`EN_LWPWR = 0b`；固件周期读 `ADCVBUS`（`EN_ADC_VBUS = 1b` + `ADC_CONV = 1b`）写进 `OTGVoltage`；`OTGCurrent` 按 `DC112-2.0-T` 与 4.7µH 额定下压。
   2. 实测：拔 `DC2` 时 `VBUS` 跌落深度、`CHRG_OK` 与 `IN_OTG` 状态、`DC3` 重载与空载两种工况。
