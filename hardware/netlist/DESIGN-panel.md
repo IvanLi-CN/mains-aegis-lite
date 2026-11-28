@@ -76,7 +76,7 @@ QFN-56。封装内 4MB Quad SPI flash + 2MB Quad SPI PSRAM。
 | GPIO | 引脚 | 网络 | 用途 |
 |---|---|---|---|
 | 1 | 6 | `PRES` | 来自 4P FFC，对端是 `BQ40Z50` 的 `SHUTDN`（保护板按 `NR = 1` 配置）。只能作高阻输入：固件输出低超过约 1s 会关断整包输出，见 `DESIGN-bms.md` §2.10 |
-| 2 | 7 | `VAP_CTL` | 经 16P 到电源板，控制 `NX7002BKWX`；仅在 `R11` 不装的配置下有效，见 `DESIGN-power.md` §2.9 |
+| 2 | 7 | `VAP_CTL` | 经 16P 到电源板，控制 `NX7002BKWX`；仅在 `R11` 不装的配置下有效。实际使能的是 `BQ25730RSNR` 的 `OTG`/`FRS` 模式，见 `DESIGN-power.md` §2.9a |
 | 4 | 9 | `AUDIO_I2S_BCLK` | 音频位时钟 |
 | 5 | 10 | `AUDIO_I2S_LRCLK` | 音频帧时钟 |
 | 6 | 11 | `AUDIO_I2S_DOUT` | 音频输出，用于两个互斥变体：功放 `DIN` 或蜂鸣器 `Q2` 栅极，见 §五 |
