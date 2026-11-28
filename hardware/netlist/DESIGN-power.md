@@ -37,7 +37,7 @@ DC1 (VOUT) ──[SMBJ22A]── 挂在 R19 之后 ──> VOUT = VSYS 经 5mΩ 
 | 充电采样 | 5mΩ（`HoLLR1206-1W-5mR-1%`） | `$1N30` ↔ `PACK+` | `RSNS_RSR` 须与实际一致（§8.3.5） |
 | 输出监测 | 5mΩ（`HoLLR1206-1W-5mR-1%`） | `VOUT` ↔ `VSYS` | 供 `INA226AIDGSR`，不经 `BQ25730RSNR` |
 
-> 输入采样电阻为 5mΩ（网表 `power-board-2026-11-27.enet`）。`RSNS_RAC` 保持复位值 `1b` 即与硬件一致。
+> 输入采样电阻为 5mΩ（网表 `power.enet`）。`RSNS_RAC` 保持复位值 `1b` 即与硬件一致。
 
 ### 2.2 输入电流采样网络
 

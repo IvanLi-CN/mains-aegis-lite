@@ -6979,6 +6979,67 @@
                     }
                 }
             }
+        },
+        "gge58_1": {
+            "props": {
+                "Add into BOM": "yes",
+                "Convert to PCB": "yes",
+                "Device": "97a52ebb757ac721",
+                "Footprint": "b43f8ccd35c7c737",
+                "PCB Layer": "Default",
+                "Symbol": "b56dbc0be8587917",
+                "Designator": "D3",
+                "Name": "={Manufacturer Part}",
+                "Reuse Block": "",
+                "Group ID": "",
+                "Channel ID": "$1I352",
+                "Unique ID": "gge58_1",
+                "LCSC Part Name": "电压:40V 电流:3A",
+                "Supplier Part": "C41029",
+                "Manufacturer": "MDD(辰达半导体)",
+                "Manufacturer Part": "DSK34",
+                "Supplier Footprint": "SOD-123FL",
+                "JLCPCB Part Class": "扩展库",
+                "Datasheet": "https://atta.szlcsc.com/upload/public/pdf/source/20240710/931B7979AEEE628A0AE48522F9F6A0BB.pdf",
+                "Supplier": "LCSC",
+                "3D Model": "7884390a25fb4c08947731ebfba7e3f8",
+                "3D Model Title": "SOD-123_L2.8-W1.8-LS3.7-RD",
+                "3D Model Transform": "144.8816,62.992,0,0,0,0,0,0,0",
+                "Diode Configuration": "独立式",
+                "Forward Voltage (Vf@If)": "550mV@3A",
+                "Reverse Voltage (Vr)": "40V",
+                "Rectified Current": "3A",
+                "Reverse Leakage Current (Ir)": "500uA@40V",
+                "Description": "二极管配置:独立式;正向压降(Vf):550mV@3A;直流反向耐压(Vr):40V;整流电流:3A;",
+                "DeviceName": "DSK34_C41029",
+                "FootprintName": "SOD-123_L2.8-W1.8-LS3.7-RD"
+            },
+            "altLibs": {
+                "devices": [],
+                "footprints": []
+            },
+            "pinInfoMap": {
+                "1": {
+                    "name": "K",
+                    "number": "1",
+                    "net": "3V3",
+                    "pinClass": "",
+                    "pinDifferentialPairClass": "",
+                    "props": {
+                        "Pin Number": "1"
+                    }
+                },
+                "2": {
+                    "name": "A",
+                    "number": "2",
+                    "net": "$1N469",
+                    "pinClass": "",
+                    "pinDifferentialPairClass": "",
+                    "props": {
+                        "Pin Number": "2"
+                    }
+                }
+            }
         }
     },
     "designRule": {
