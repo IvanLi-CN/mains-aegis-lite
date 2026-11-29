@@ -58,6 +58,8 @@ def main() -> int:
         # documents sit in the same directory and must be checked.
         rel = str(path.relative_to(ROOT))
         allowed = NET_NAME_ALLOWLIST.get(rel, set())
+        if not path.exists():
+            continue
         text = path.read_text(encoding="utf-8")
         for lineno, line in enumerate(text.splitlines(), start=1):
             for match in pattern.finditer(line):

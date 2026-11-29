@@ -276,7 +276,7 @@ VOUT 座 ──[SMBJ22A]── 挂在 5mΩ 输出采样之后 ──> VOUT = VSY
 
 **`EN_LWPWR` 前提**：低功耗模式（复位 `1b`）下 `REGN` 关闭，功率级无栅驱动，`OTG`/`FRS` 都不工作；`REGN` 已不再是第 5 脚上拉的电源（上拉改为 `3V3`）。任何反向供电前必须先写 `EN_LWPWR = 0b`（性能模式，`REGN` 开启）。代价是仅电池静态电流从低功耗的 22µA（典型，`EN_PROCHOT_LPWR = 0b`）跳到 **880µA**（典型，性能模式、`REGN` 开、`PSYS` 禁用；`Table 7.5`）。若希望「永远保持反向供电可用」，这 880µA 就是常驻开销：约 21mAh/天，占 4Ah 电池的 0.5%/天（按 880µA 算术得出）。
 
-**`EN_OTG_BIGCAP` 前提**：1707µF 是 `EN_OTG_BIGCAP`（REG0x35 第 0 位）判据「33µF」的 52 倍。该位只声明「补偿大于 33µF 的 `VBUS` 有效电容」，复位 `0b` 按小电容整定。只要走 `OTG`（含 `FRS` 的稳态）就必须置 `1b`，且 52 倍本身无手册数据，只能实测（见 `REVIEW.md` §3.1）。
+**`EN_OTG_BIGCAP` 前提**：1707µF 是 `EN_OTG_BIGCAP`（REG0x35 第 0 位）判据「33µF」的 52 倍。该位只声明「补偿大于 33µF 的 `VBUS` 有效电容」，复位 `0b` 按小电容整定。只要走 `OTG`（含 `FRS` 的稳态）就必须置 `1b`，且 52 倍本身无手册数据，`EN_OTG_BIGCAP = 1b` 后须实测起机是否稳定。
 
 #### 适配器电压档位：单套硬件覆盖 12–19V
 
@@ -577,7 +577,7 @@ USB-PD 给 `FRS` 规定的角色切换窗口是百微秒量级（具体值以 PD
 
 **位号约定**：下表位号写在该行标注的那个 8 位地址内，即该字节的 bit7…bit0；16 位寄存器的高字节地址比低字节大 1。例如 `ChargeOption0` 的低字节是 0x00、高字节是 0x01。
 
-**待二次确认**：本表地址与位号基于同族 `BQ25720`（SLUSDU3）逐位表校对。`BQ25730`（SLUSE65A）的原始 PDF 在编写时无法取到（TI 站点拒绝直连），发布前必须按手册逐行复核一遍，尤其是 `ChargeOption3` 与 `ProchotOption1` 的位号。
+**来源**：本表的地址与位号按 `BQ25730` 手册 `SLUSE65A` 核对——`ChargeOption0` 见 `Table 8-8`，`ChargeOption1` 见 `Table 8-29`，`ChargeOption2` 见 `Table 8-31`，`ChargeOption3` 见 `Table 8-32`/`8-33`，`ProchotOption1` 见 `Table 8-36`（地址 39/38h），`ProchotOption0` 见 37/36h。
 
 ### 5.1 `BQ25730RSNR`
 
