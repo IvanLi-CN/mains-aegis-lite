@@ -9,3 +9,4 @@ UPS 项目。
   - 例外：从外部导入的原始资料（`hardware/netlist/*.enet`）保留其自带的位号与属性，不作改写。
   - 校验：`python3 tools/check_no_designators.py`，命中即以非零退出。
 - 板与板之间的连接只走 FFC，三条链路都是同面直连排线；触点对应见 `hardware/netlist/DESIGN.md`。
+- 网表审查按 `docs/netlist-review-policy.md` 执行。该文件界定了什么算缺陷、什么不算（例如 BOM 料号缺失不算缺陷）、每版必跑的检查项以及报告格式。

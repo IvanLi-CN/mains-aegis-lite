@@ -4,9 +4,9 @@
 | --- | --- | --- | --- |
 | `bms.enet` | 82 | 268 | 57 |
 | `power.enet` | 73 | 273 | 43 |
-| `panel.enet` | 77 | 379 | 66 |
+| `panel.enet` | 78 | 381 | 68 |
 
-网络数即 `designRule.netRule` 条目数（含 `$1N*` 自动网络，三份各 35/11/17 个）；空网络名引脚 4/2/36 个不计入。三份均无单引脚网络。
+网络数即 `designRule.netRule` 条目数（含 `$1N*` 自动网络，三份各 35/11/17 个）；空网络名引脚 4/2/34 个不计入。三份均无单引脚网络。
 
 只记**硬件网表本身**未关闭的缺陷：连接错误、额定越界、网络遗漏、必须改料或改板才能解决的问题。固件寄存器配置、装配变体与已验证的设计意图都不算缺陷，分别见 `DESIGN-power.md` §5.1、`DESIGN-panel.md` §五、`DESIGN-bms.md` §2.10；待实测项见第三节。手册代号：`BQ40Z50`=SLUSCS4C、`BQ25730`=SLUSE65A、`BQ2961/2`=SLUSBU5V、`TPS62933`=SLUSEA4D、`NX7002BKWX`=Nexperia、`ESP32-S3`=乐鑫 v2.2、`MAX98357A`=ADI Rev.6、`HUSB305`=Hynetek、`ECMF02-2AMX6`=ST DocID17815 Rev 3、`FUET-5020`=福声 2018-08-28、`MX5050L`=无锡明芯 Rev 1.x。
 
@@ -48,9 +48,8 @@
 
 | 项 | 事实 | 处置 |
 | --- | --- | --- |
-| 4 处 BOM 缺料 | `bms.enet` 一只 `5.1K`、`panel.enet` 两只 `5.1K` 与一只 `13K` 均 `Add into BOM = yes`，但 `Manufacturer Part`、`Supplier Part`、`LCSC Part Name` 全为空 | 发料前补齐料号。其中 `13K` 是 `SY6280AAC` 的限流设定电阻，`DESIGN-panel.md` §8.2 的 0.523A 限流完全由它决定 |
-| 互斥变体共标 | 三份网表全部 232 个器件都是 `Add into BOM = yes`，但音频有「`MAX98357A` + 扬声器」与「`NX7002BKWX` + 蜂鸣器」两套互斥装配 | 按 `DESIGN-panel.md` §五 与本节 3.2 人工拆 BOM |
-| `MAX98357A` 无法软件静音 | `SD_MODE` 直连 `+5V`，功率放大器恒定工作 | 既定设计，记录在此以免误认为缺陷；需要静音须改接 GPIO |
+| 互斥变体共标 | 三份网表全部 233 个器件都是 `Add into BOM = yes`，但音频有「`MAX98357A` + 扬声器」与「`NX7002BKWX` + 蜂鸣器」两套互斥装配 | 按 `DESIGN-panel.md` §五 与本节 3.2 人工拆 BOM |
+| 调试排针按 `DNP` 生产 | `LAIL-PZ2.54-2P-L`（2.54mm 2P，1=`GND`、2=`VSYS`），仅用于前面板单独上电调试；`VSYS` 最高 16.8V，无保险丝、无防反接 | 不贴。见 `DESIGN-panel.md` §1.9 |
 | 排线 | 三条链路都用同面直连 FFC；4P 链路两端触点序号相反，直连后同名信号正好对齐 | 无需分料，按 `DESIGN.md` §「板卡与角色」备同一种 FFC |
 
 
