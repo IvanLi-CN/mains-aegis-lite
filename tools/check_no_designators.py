@@ -19,6 +19,10 @@ ROOT = Path(__file__).resolve().parent.parent
 NETLIST_DIR = ROOT / "hardware" / "netlist"
 NETLISTS = ("bms.enet", "power.enet", "panel.enet")
 
+# Vendor documents are imported verbatim, including their own designators in
+# schematic and application figures. README.md allows them to keep that text.
+IMPORTED_PREFIXES = ("docs/datasheets/",)
+
 # `SW1` and `SW2` are net names on the power board but designators for the
 # buttons on the other two boards, so the exemption is per file, not global.
 NET_NAME_ALLOWLIST = {"hardware/netlist/DESIGN-power.md": {"SW1", "SW2"}}
@@ -57,6 +61,8 @@ def main() -> int:
         # Imported netlists are JSON, so they never reach this loop; the design
         # documents sit in the same directory and must be checked.
         rel = str(path.relative_to(ROOT))
+        if rel.startswith(IMPORTED_PREFIXES):
+            continue
         allowed = NET_NAME_ALLOWLIST.get(rel, set())
         if not path.exists():
             continue
