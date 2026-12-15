@@ -36,7 +36,7 @@
 | USB 数据口 | `GPIO19`/`GPIO20` 经 22Ω | 上电 60µs 高电平毛刺需容忍 |
 | 屏 SPI 显示 | `GPIO10`、`GPIO11`、`GPIO12`、`GPIO15`、`GPIO14` | 初始化应在 `CS`/`TP_RESET` 毛刺之后 |
 | 触摸 | `I2C2`，`GPIO8`/`GPIO9`，`CTP_IRQ` 为 `GPIO17` | 上拉在本板；模组缺失时上电探针判缺，主循环不访问总线 |
-| 背光 | `GPIO13` 低电平点亮 | 稳定态关断由排阻上拉保证；上电毛刺是否闪一次待实测，见 `../../hardware/netlist/DESIGN-panel.md` §七 |
+| 背光 | `GPIO13` 低电平点亮 | 屏初始化成功即点亮，与触摸无关；稳定态关断由排阻上拉保证，上电毛刺是否闪一次待实测，见 `../../hardware/netlist/DESIGN-panel.md` §七 |
 | 启动键 | `BOOT0` 只挂 `TS-KG89U-AT25F` | 按住上电进入下载模式，由 ROM 处理；五向不贴，无 `CENTER` 这一路 |
 | EEPROM | `M24C64-FMC6TG`，`I2C1` | `WC` 接地，硬件随时可写；本阶段固件只读，写入随“整机配置”功能一并做 |
 | 音频 | I²S 路径，见 `AUDIO-VARIANT.md` | 固件只做变体甲 |

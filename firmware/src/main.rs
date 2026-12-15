@@ -37,7 +37,7 @@ use esp_hal::i2c::master::{Config as I2cConfig, I2c, SoftwareTimeout};
 use esp_hal::i2s::master::{Channels, DataFormat, I2s, TdmConfig};
 use esp_hal::main;
 use esp_hal::spi::master::Spi;
-use esp_hal::time::{Duration, Rate};
+use esp_hal::time::{Duration, Instant, Rate};
 use esp_hal::tsens::{Config as TsensConfig, TemperatureSensor};
 use esp_println::println;
 
@@ -114,6 +114,7 @@ fn main() -> ! {
         Output::new(peripherals.GPIO15, Level::High, OutputConfig::default()),
         Output::new(peripherals.GPIO14, Level::Low, OutputConfig::default()),
     );
+    let init_started = Instant::now();
     let display_ready = match display.init() {
         Ok(()) => true,
         Err(_) => {
@@ -121,13 +122,17 @@ fn main() -> ! {
             false
         }
     };
+    println!("display: init in {:?}", init_started.elapsed());
     if display_ready {
-        let _ = display.fill(Rgb565::new(0, 0, 0));
+        // 找屏阶段先填白:屏亮与不亮因此一眼可分,不用看黑底上的暗纹。
+        let fill_started = Instant::now();
+        let _ = display.fill(Rgb565::new(31, 63, 31));
+        println!("display: white fill in {:?}", fill_started.elapsed());
     }
 
     // 5. 触摸:`TP_RESET` 先保持复位,初始化 `I2C2` 后再释放并探测。
     let mut touch_reset = Output::new(peripherals.GPIO16, Level::Low, OutputConfig::default());
-    let i2c2 = I2c::new(peripherals.I2C0, i2c_config())
+    let mut i2c2 = I2c::new(peripherals.I2C0, i2c_config())
         .expect("I2C0 configuration is static and valid")
         .with_sda(peripherals.GPIO8)
         .with_scl(peripherals.GPIO9);
@@ -135,10 +140,11 @@ fn main() -> ! {
         peripherals.GPIO17,
         InputConfig::default().with_pull(Pull::Up),
     );
-    let mut touch = touch::Touch::new(i2c2, touch_irq, display::panel_size());
 
     touch_reset.set_high();
     delay.delay_millis(TOUCH_BOOT_MILLIS);
+
+    let mut touch = touch::Touch::new(i2c2, touch_irq, display::panel_size());
 
     // 控制器不在場时不保留句柄:主循环因此既不会读这条总线,也不会把缺失当成
     // 「一直没触摸」。模组要接上必须重新上电,本阶段不做热插拔重探。
@@ -199,7 +205,7 @@ fn main() -> ! {
 
     // 9. 音频自检音持续循环,然后点亮背光。
     audio.poll();
-    if display_ready && touch.is_some() {
+    if display_ready {
         backlight.set_low();
     }
 
