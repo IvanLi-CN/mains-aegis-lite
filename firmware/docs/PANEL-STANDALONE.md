@@ -35,7 +35,7 @@
 | 启动与烧写 | `CHIP_EN`、`BOOT0`、USB-Serial/JTAG | `esptool` 可写、可监视 |
 | USB 数据口 | `GPIO19`/`GPIO20` 经 22Ω | 上电 60µs 高电平毛刺需容忍 |
 | 屏 SPI 显示 | `GPIO10`、`GPIO11`、`GPIO12`、`GPIO15`、`GPIO14` | 初始化应在 `CS`/`TP_RESET` 毛刺之后 |
-| 触摸 | `I2C2`，`GPIO8`/`GPIO9`，`CTP_IRQ` 为 `GPIO17` | 上拉在本板 |
+| 触摸 | `I2C2`，`GPIO8`/`GPIO9`，`CTP_IRQ` 为 `GPIO17` | 上拉在本板；模组缺失时上电探针判缺，主循环不访问总线 |
 | 背光 | `GPIO13` 低电平点亮 | 稳定态关断由排阻上拉保证；上电毛刺是否闪一次待实测，见 `../../hardware/netlist/DESIGN-panel.md` §七 |
 | 启动键 | `BOOT0` 只挂 `TS-KG89U-AT25F` | 按住上电进入下载模式，由 ROM 处理；五向不贴，无 `CENTER` 这一路 |
 | EEPROM | `M24C64-FMC6TG`，`I2C1` | `WC` 接地，硬件随时可写；本阶段固件只读，写入随“整机配置”功能一并做 |
@@ -43,7 +43,7 @@
 | 风扇开关 | `SY6280AAC` 的 `EN` 由 `GPIO36` 控制，上拉默认开启 | 空座时可检出“风扇缺失”；策略见 §4.1 |
 | 风扇测速 | `FAN_TACH`，`GPIO35` 上拉 | 空座时恒高 |
 | 结温 | `ESP32-S3` 片内传感器 | 只作风扇判据，不是环境温度 |
-| 输出口 | `HUSB305-01` 的 `ISET` 330kΩ、`STAT` 经 `GPIO47` | 限流约 1.9A，需实测 |
+| 输出口 | `HUSB305-01` 的 `ISET` 330kΩ、`STAT` 经 `GPIO41` | 限流约 1.9A，需实测 |
 | 健康心跳 | 烧写口与 USB-Serial/JTAG | — |
 
 ---

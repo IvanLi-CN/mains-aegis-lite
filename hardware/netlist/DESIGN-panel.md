@@ -105,8 +105,8 @@ QFN-56。封装内 4MB Quad SPI flash + 2MB Quad SPI PSRAM。
 | `MTDI` | 47 | `USB2_PG` | `HUSB305-01` 的 `STAT`，10kΩ 排阻上拉 |
 | `U0TXD` | 49 | `U0TX` | 烧写口 |
 | `U0RXD` | 50 | `U0RX` | 烧写口 |
-| `SPICLK_N` | 36 | `I2C1_SDA` | I²C1 数据 |
-| `SPICLK_P` | 37 | `I2C1_SCL` | I²C1 时钟 |
+| 48 | 36 | `I2C1_SDA` | I²C1 数据（`SPICLK_N`） |
+| 47 | 37 | `I2C1_SCL` | I²C1 时钟（`SPICLK_P`） |
 
 **注意**：`GPIO33`（第 38 脚）是 `VDD_SPI / VDD3P3_CPU` 双域脚，其供电域由 `EFUSE_PIN_POWER_SELECTION` 决定。本板 `VDD_SPI` 与 `VDD3P3_CPU` 都接 `3V3`，两种 eFuse 取值下都成立。
 
@@ -197,7 +197,7 @@ QFN-56。封装内 4MB Quad SPI flash + 2MB Quad SPI PSRAM。
 | `NC`（4） | — | 厂商声明无连接 |
 | `CC2`（5） | `USB2_CC2` | 到输出座 `B5` |
 | `CC1`（6） | `USB2_CC1` | 到输出座 `A5` |
-| `STAT`（7） | `USB2_PG` | 经 10kΩ 排阻上拉 `3V3`，进 `GPIO47`（`MTDI`） |
+| `STAT`（7） | `USB2_PG` | 经 10kΩ 排阻上拉 `3V3`，进 `GPIO41`（`MTDI`，第 47 脚） |
 | `VBUS`（8） | `USB2_VBUS` | 四个触点并联，`1µF` 到 `GND` |
 
 `ISET` 限流：手册（Rev 1.1）只给三个测试点，没有比例公式。
@@ -454,7 +454,7 @@ QFN-56。封装内 4MB Quad SPI flash + 2MB Quad SPI PSRAM。
 | `AUDIO_SD_MODE#` | `GPIO7` 必须**推挽**驱动；开漏会被内部 100kΩ 下拉拉到 0V 而永久关断 |
 | 音频停时钟顺序 | 停 `BCLK`/`LRCLK` 前先把 `GPIO7` 拉低（`SD_MODE` < 0.16V 进关断），再停时钟；手册明确禁止 `BCLK` 仍在而 `LRCLK` 先停，否则输出可能出现大直流偏置 |
 | 风扇温控 | 上电默认常开；固件根据温度与负载决定是否拉低 `GPIO36` 关断 |
-| `HUSB305` | `STAT` 为开漏，`GPIO47` 需配置上拉或依赖 10kΩ 排阻上拉 |
+| `HUSB305` | `STAT` 为开漏，`GPIO41` 需配置上拉或依赖 10kΩ 排阻上拉 |
 | 音频变体 | 固件只实现 I²S（变体甲），`GPIO6` 启动即输出低，停播后的引脚状态在实现时确认；变体乙的 4kHz 方波路径不实现。开发版可同贴两套，量产仍二选一。见 §五 与 `../../firmware/docs/AUDIO-VARIANT.md` |
 
 ---

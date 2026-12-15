@@ -9,7 +9,8 @@
 //! GPIO 分配取自 `hardware/netlist/DESIGN-panel.md` §1.7,编号只在此处出现一次:
 //! `GPIO15`=`CS`、`GPIO14`=`RES`、`GPIO10`=`DC`、`GPIO11`=`MOSI`、`GPIO12`=`SCLK`、
 //! `GPIO13`=`BLK`、`GPIO16`=`TP_RESET`、`GPIO17`=`CTP_IRQ`、`GPIO8`/`GPIO9`=`I2C2`、
-//! `GPIO47`/`GPIO48`=`I2C1`、`GPIO4`/`GPIO5`/`GPIO6`/`GPIO7`=音频、`GPIO35`/`GPIO36`=风扇、
+//! `GPIO48`/`GPIO47`=`I2C1` 的 `SDA`/`SCL`、`GPIO4`/`GPIO5`/`GPIO6`/`GPIO7`=音频、
+//! `GPIO35`/`GPIO36`=风扇、
 //! `GPIO18`/`GPIO33`/`GPIO34`/`GPIO41`=只读状态。
 //!
 //! `GPIO1`(`PRES`)与 `GPIO2`(`VAP_CTL`)刻意不出现:两者必须保持高阻输入,
@@ -32,11 +33,11 @@ use esp_hal::clock::CpuClock;
 use esp_hal::delay::Delay;
 use esp_hal::dma::DmaTxBuf;
 use esp_hal::gpio::{Input, InputConfig, Level, Output, OutputConfig, Pull};
-use esp_hal::i2c::master::{Config as I2cConfig, I2c};
+use esp_hal::i2c::master::{Config as I2cConfig, I2c, SoftwareTimeout};
 use esp_hal::i2s::master::{Channels, DataFormat, I2s, TdmConfig};
 use esp_hal::main;
 use esp_hal::spi::master::Spi;
-use esp_hal::time::Rate;
+use esp_hal::time::{Duration, Rate};
 use esp_hal::tsens::{Config as TsensConfig, TemperatureSensor};
 use esp_println::println;
 
@@ -53,6 +54,15 @@ const TACH_REPORT_TICKS: u32 = 1_000;
 
 /// 触摸复位释放后的等待时间,让控制器完成自检。
 const TOUCH_BOOT_MILLIS: u32 = 50;
+
+/// 两条 I²C 总线共用的配置:100kHz + 按字节的软件超时。
+///
+/// 器件缺失时地址 NACK 立刻返回,不需要额外保护;但 FFC 半插或总线被外部拉死时
+/// SDA/SCL 会停在中间状态,而 ESP32-S3 的硬件总线超时默认关闭,传输会在那儿
+/// 一直自旋。按字节限时把这类访问变成错误返回,主循环照常继续。
+fn i2c_config() -> I2cConfig {
+    I2cConfig::default().with_software_timeout(SoftwareTimeout::PerByte(Duration::from_millis(1)))
+}
 
 #[main]
 fn main() -> ! {
@@ -117,7 +127,7 @@ fn main() -> ! {
 
     // 5. 触摸:`TP_RESET` 先保持复位,初始化 `I2C2` 后再释放并探测。
     let mut touch_reset = Output::new(peripherals.GPIO16, Level::Low, OutputConfig::default());
-    let i2c2 = I2c::new(peripherals.I2C0, I2cConfig::default())
+    let i2c2 = I2c::new(peripherals.I2C0, i2c_config())
         .expect("I2C0 configuration is static and valid")
         .with_sda(peripherals.GPIO8)
         .with_scl(peripherals.GPIO9);
@@ -130,19 +140,24 @@ fn main() -> ! {
     touch_reset.set_high();
     delay.delay_millis(TOUCH_BOOT_MILLIS);
 
-    let touch_ready = match touch.probe() {
-        Ok(()) => true,
+    // 控制器不在場时不保留句柄:主循环因此既不会读这条总线,也不会把缺失当成
+    // 「一直没触摸」。模组要接上必须重新上电,本阶段不做热插拔重探。
+    let mut touch = match touch.probe() {
+        Ok(()) => Some(touch),
         Err(_) => {
-            println!("touch: CST816D did not answer at {}", pinmap::TOUCH_ADDRESS);
-            false
+            println!(
+                "touch: no CST816D at 0x{:02x}; touch input disabled until reset",
+                pinmap::TOUCH_ADDRESS
+            );
+            None
         }
     };
 
     // 6. `I2C1`:EEPROM 与电源板的在場判定。板不在場时探测失败即判缺失。
-    let mut i2c1 = I2c::new(peripherals.I2C1, I2cConfig::default())
+    let mut i2c1 = I2c::new(peripherals.I2C1, i2c_config())
         .expect("I2C1 configuration is static and valid")
-        .with_sda(peripherals.GPIO47)
-        .with_scl(peripherals.GPIO48);
+        .with_sda(peripherals.GPIO48)
+        .with_scl(peripherals.GPIO47);
 
     let mut eeprom_head = [0_u8; 2];
     let eeprom_present = eeprom::read(&mut i2c1, 0x0000, &mut eeprom_head).is_ok();
@@ -167,7 +182,9 @@ fn main() -> ! {
 
     println!(
         "panel: display={} touch={} eeprom={}",
-        display_ready, touch_ready, eeprom_present
+        display_ready,
+        touch.is_some(),
+        eeprom_present
     );
     println!(
         "panel: power_board={} bms={}",
@@ -177,7 +194,7 @@ fn main() -> ! {
 
     // 9. 音频自检提示音,然后点亮背光。
     audio.play_chime();
-    if display_ready && touch_ready {
+    if display_ready && touch.is_some() {
         backlight.set_low();
     }
 
@@ -191,14 +208,16 @@ fn main() -> ! {
 
         tach.poll();
 
-        if let Some(reading) = touch.poll() {
-            match reading.point {
-                Some((x, y)) => println!("touch: press x={} y={}", x, y),
-                None if reading.contact => println!(
-                    "touch: press raw=({}, {}) outside panel",
-                    reading.snapshot.raw_x, reading.snapshot.raw_y
-                ),
-                None => println!("touch: release"),
+        if let Some(touch) = touch.as_mut() {
+            if let Some(reading) = touch.poll() {
+                match reading.point {
+                    Some((x, y)) => println!("touch: press x={} y={}", x, y),
+                    None if reading.contact => println!(
+                        "touch: press raw=({}, {}) outside panel",
+                        reading.snapshot.raw_x, reading.snapshot.raw_y
+                    ),
+                    None => println!("touch: release"),
+                }
             }
         }
 
