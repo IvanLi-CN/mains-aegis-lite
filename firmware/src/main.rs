@@ -62,6 +62,9 @@ const BACKLIGHT_HIGH_TICKS: u32 = 1_000;
 /// 触摸复位释放后的等待时间,让控制器完成自检。
 const TOUCH_BOOT_MILLIS: u32 = 50;
 
+/// `BLK` 连通性自检的保持时间。够万用表读出稳态,又不至于明显拖慢启动。
+const BLK_PROBE_MILLIS: u32 = 2_000;
+
 /// 两条 I²C 总线共用的配置:100kHz + 按字节的软件超时。
 ///
 /// 器件缺失时地址 NACK 立刻返回,不需要额外保护;但 FFC 半插或总线被外部拉死时
@@ -103,8 +106,51 @@ fn main() -> ! {
         .expect("chime buffer is a whole number of DMA chunks");
     let mut audio = audio::Audio::new(audio_tx, sd_mode, audio_buffer);
 
-    // 2. 背光默认关断;`FAN_EN` 上电已由 10kΩ 上拉使能,固件接管后保持使能。
-    let mut backlight = Output::new(peripherals.GPIO13, Level::High, OutputConfig::default());
+    // 2. 背光默认关断。建 `Output` 之前先做一次连通性自检:把 `BLK` 放开成输入 +
+    //    内部下拉(约 45kΩ)。这条网络在板上有 10kΩ 上拉到 `3V3`:焊盘若真接在
+    //    网络上,分压约 2.7V,读回高;焊盘若与网络断开,内部下拉只能把悬空的
+    //    焊盘按到地,读回低。探针用完即丢,引脚随即交给 `Output`,所以用
+    //    `steal()` 取回,不存在两个所有者。
+    //    对照探针打在 `I2C2_SCL`(`GPIO9`)上:那条网络在板上有 4.7kΩ 上拉到 `3V3`,
+    //    同样的下拉必须读高,否则是探针方法本身不成立。
+    {
+        let mut control = Input::new(
+            unsafe { esp_hal::gpio::AnyPin::steal(9) },
+            InputConfig::default().with_pull(Pull::Down),
+        );
+        delay.delay_millis(200);
+        println!(
+            "blk: control gpio9 with 45k pull-down, pad={}",
+            if control.is_high() { "high" } else { "low" }
+        );
+        control.apply_config(&InputConfig::default());
+    }
+
+    let blk_net_connected = {
+        let probe = Input::new(
+            peripherals.GPIO13,
+            InputConfig::default().with_pull(Pull::Down),
+        );
+        delay.delay_millis(BLK_PROBE_MILLIS);
+        probe.is_high()
+    };
+    println!(
+        "blk: {}ms with 45k pull-down, pad={} => {}",
+        BLK_PROBE_MILLIS,
+        if blk_net_connected { "high" } else { "low" },
+        if blk_net_connected {
+            "pad sits on the BLK net"
+        } else {
+            "pad is open, the 10k pull-up is unreachable"
+        }
+    );
+
+    let mut backlight = Output::new(
+        unsafe { esp_hal::peripherals::GPIO13::steal() },
+        Level::High,
+        OutputConfig::default(),
+    );
+    // `FAN_EN` 上电已由 10kΩ 上拉使能,固件接管后保持使能。
     let mut fan_enable = Output::new(peripherals.GPIO36, Level::High, OutputConfig::default());
 
     // 3. 过 `CS`/`RES`/`TP_RESET` 的上电毛刺窗口,见 `docs/DISPLAY-TOUCH.md` §四。
