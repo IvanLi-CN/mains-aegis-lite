@@ -160,7 +160,12 @@ fn main() -> ! {
         .with_scl(peripherals.GPIO47);
 
     let mut eeprom_head = [0_u8; 2];
-    let eeprom_present = eeprom::read(&mut i2c1, 0x0000, &mut eeprom_head).is_ok();
+    let eeprom_read = eeprom::read(&mut i2c1, 0x0000, &mut eeprom_head);
+    let eeprom_present = eeprom_read.is_ok();
+    match eeprom_read {
+        Ok(()) => println!("eeprom 0x50: head {:02x?}", eeprom_head),
+        Err(error) => println!("eeprom 0x50: read failed: {:?}", error),
+    }
     let power_board = presence::probe(&mut i2c1, pinmap::INA226_ADDRESS, 0x00);
 
     // 7. 其余只读输入:两条 FFC 链路与输出口状态。方向固定为输入,不驱动。

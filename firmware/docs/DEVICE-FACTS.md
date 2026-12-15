@@ -53,6 +53,7 @@
 | 页大小 | 32 字节 | 同上，Features 页 |
 | 写周期 | 字节写与页写均在 5ms 内 | 同上，Features 页 |
 | 写保护 | `WC` 接地，随时可写 | `DESIGN-panel.md` §十 |
+| 上电应答 | 2026-12-15：一次 `0x50` 应答并读出 `00 00`，随后两次上电均为 `AcknowledgeCheckFailed(Address)` | 待查焊接与供电；`GPIO48`=`SDA`、`GPIO47`=`SCL` 由数据手册第 36/37 脚确定，与这一现象无关 |
 
 ### 1.5 音频
 
