@@ -85,7 +85,7 @@ fn main() -> ! {
     drop(i2s.i2s_rx);
     // `dma_buffers!` 会剥掉对齐包装,这里要的是 `DmaTxBuf::new` 接受的对齐切片。
     let (audio_buffer, audio_descriptors) =
-        esp_hal::dma_buffers_impl!(audio::CHIME_BYTES, esp_hal::dma::CHUNK_SIZE);
+        esp_hal::dma_buffers_impl!(audio::BUFFER_BYTES, esp_hal::dma::CHUNK_SIZE);
     let audio_tx = i2s
         .i2s_tx
         .with_bclk(peripherals.GPIO4)
@@ -192,8 +192,8 @@ fn main() -> ! {
         presence_name(presence::BMS)
     );
 
-    // 9. 音频自检提示音,然后点亮背光。
-    audio.play_chime();
+    // 9. 音频自检音持续循环,然后点亮背光。
+    audio.poll();
     if display_ready && touch.is_some() {
         backlight.set_low();
     }
@@ -207,6 +207,7 @@ fn main() -> ! {
         ticks = ticks.wrapping_add(1);
 
         tach.poll();
+        audio.poll();
 
         if let Some(touch) = touch.as_mut() {
             if let Some(reading) = touch.poll() {
