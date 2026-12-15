@@ -26,7 +26,7 @@
 |---|---|---|
 | 驱动 IC | `GC9307` | 屏模组规格 + `docs/datasheets/GC9307/` |
 | 接口 | SPI | `DESIGN-panel.md` §七 |
-| 引脚 | `DC`=`GPIO10`、`MOSI`=`GPIO11`、`SCLK`=`GPIO12`、`CS`=`GPIO21`、`RES`=`GPIO14` | `DESIGN-panel.md` §1.7 |
+| 引脚 | `DC`=`GPIO10`、`MOSI`=`GPIO11`、`SCLK`=`GPIO12`、`CS`=`GPIO15`、`RES`=`GPIO14` | `DESIGN-panel.md` §1.7 |
 | 背光 | `GPIO13` 低电平点亮 | `DESIGN-panel.md` §七 |
 | 驱动 | `gc9307-async` 0.1.1 | `DISPLAY-TOUCH.md` §一 |
 
@@ -38,7 +38,7 @@
 | 接口 | I²C2 | `DESIGN-panel.md` §七 |
 | 7 位地址 | `0x15` | `docs/datasheets/CST816D/CST816D.md`（地址表） |
 | 中断 | `CTP_IRQ`=`GPIO17`，4.7kΩ 上拉 | `DESIGN-panel.md` §七 |
-| 复位 | `TP_RESET`=`GPIO22`，10kΩ 下拉 | `DESIGN-panel.md` §七 |
+| 复位 | `TP_RESET`=`GPIO16`，10kΩ 下拉 | `DESIGN-panel.md` §七 |
 | 驱动 | crate `cst816d` `0.1.2`（仓库 `IvanLi-CN/cst816d-rs`，`MIT OR Apache-2.0`；`0.1.0`/`0.1.1` 已 yank，无 `panel` 模块） | `DISPLAY-TOUCH.md` §一；crates.io 元数据 |
 | 读取协议 | 起始寄存器 `0x01`，读 6 字节；`probe()` 判在場 | `DISPLAY-TOUCH.md` §3.2 |
 
@@ -60,7 +60,7 @@
 |---|---|---|
 | 变体 | 只做变体甲（`MAX98357A` + 扬声器） | `AUDIO-VARIANT.md` |
 | I²S 格式 | TDM Philips | `AUDIO-VARIANT.md` |
-| 采样率 | 8000Hz | `AUDIO-VARIANT.md`（沿用上位项目的提示音方案，待本项目确认） |
+| 采样率 | 8000Hz | 自检提示音只需 1kHz 基频，见 §三 |
 | 引脚 | `BCLK`=`GPIO4`、`LRCLK`=`GPIO5`、`DOUT`=`GPIO6`、`SD_MODE`=`GPIO7` | `DESIGN-panel.md` §1.7 |
 | 增益 | `GAIN_SLOT` 接 `GND`，12dB | `DESIGN-panel.md` §5.1 |
 
@@ -99,9 +99,9 @@
 
 | 缺口 | 影响 | 处理 |
 |---|---|---|
-| EEPROM 键集与格式 | 无法持久化“当前输出模式”等配置 | 单板阶段定义最小键集：版本号、序列号、输出模式、标定值占位 |
-| 8kHz 采样率是否为本项目要求 | 现为沿用上位项目，未在本文档给出本项目理由 | 明确记录选择理由或改为可配置 |
-| 面板侧温度来源 | 本板无独立温度传感器，只能用 `ESP32-S3` 内部传感器 | 精度有限，仅作粗略判据 |
+| EEPROM 键集与格式 | 无法持久化“当前输出模式”等配置 | 未定；本阶段固件只读，写入随“整机配置”功能一并定义 |
+| 8kHz 采样率 | 提示音只需 1kHz 基频，8kHz 采样足够，缓冲仅 1.9KB；这是自检音的参数，不是产品音频指标 | 已定：`firmware/src/audio.rs` |
+| 面板侧温度来源 | 本板无独立温度传感器，只有 `ESP32-S3` 片内传感器 | 已实现：`firmware/src/thermal.rs`；量的是结温，仅作风扇粗略判据 |
 | 屏分辨率与像素格式 | 影响帧缓冲尺寸 | 由 `gc9307-async` 与模组规格读取 |
 | `CST816D` 坐标方向 | 影响触摸命中 | 实物标定后写入 EEPROM |
 
@@ -114,8 +114,9 @@
 | GPIO 分配与初始化顺序 | 是 | `DESIGN-panel.md` §1.7、本文件 |
 | 屏点亮与静态画面 | 是 | 本文件 §1.2、`DISPLAY-TOUCH.md` |
 | 触摸读取 | 是 | 本文件 §1.3、`DISPLAY-TOUCH.md` |
-| EEPROM 读写 | 是 | 本文件 §1.4 |
+| EEPROM 读取 | 是;写入待键集定义 | 本文件 §1.4、§三 |
 | 音频播放与空闲关断 | 是 | `AUDIO-VARIANT.md` |
 | 风扇开关与测速 | 是 | 本文件 §1.6 |
+| 结温 | 是(仅片内传感器) | `thermal.rs`、§三 |
 | 按键扫描 | 否 | 五向开关不贴、无实物可测，不实现也不留接口，见本文件 §1.7 |
 | 电源与电池读数 | 否 | 依赖其他板，见 `PANEL-STANDALONE.md` §三 |

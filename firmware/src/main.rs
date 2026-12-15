@@ -1,0 +1,236 @@
+#![no_std]
+#![no_main]
+
+//! 前面板单板固件。
+//!
+//! 实现范围是 `docs/PANEL-STANDALONE.md`:电源板与电池板都不连接时的最大能力,
+//! 以及两块板缺失时的显式占位。音频只做 I²S 变体,见 `docs/AUDIO-VARIANT.md`。
+//!
+//! GPIO 分配取自 `hardware/netlist/DESIGN-panel.md` §1.7,编号只在此处出现一次:
+//! `GPIO15`=`CS`、`GPIO14`=`RES`、`GPIO10`=`DC`、`GPIO11`=`MOSI`、`GPIO12`=`SCLK`、
+//! `GPIO13`=`BLK`、`GPIO16`=`TP_RESET`、`GPIO17`=`CTP_IRQ`、`GPIO8`/`GPIO9`=`I2C2`、
+//! `GPIO47`/`GPIO48`=`I2C1`、`GPIO4`/`GPIO5`/`GPIO6`/`GPIO7`=音频、`GPIO35`/`GPIO36`=风扇、
+//! `GPIO18`/`GPIO33`/`GPIO34`/`GPIO41`=只读状态。
+//!
+//! `GPIO1`(`PRES`)与 `GPIO2`(`VAP_CTL`)刻意不出现:两者必须保持高阻输入,
+//! 见 `docs/PANEL-STANDALONE.md` §4.2。
+
+esp_bootloader_esp_idf::esp_app_desc!();
+
+mod audio;
+mod display;
+mod eeprom;
+mod fan;
+mod pinmap;
+mod presence;
+mod thermal;
+mod touch;
+
+use embedded_graphics_core::pixelcolor::Rgb565;
+use esp_backtrace as _;
+use esp_hal::clock::CpuClock;
+use esp_hal::delay::Delay;
+use esp_hal::dma::DmaTxBuf;
+use esp_hal::gpio::{Input, InputConfig, Level, Output, OutputConfig, Pull};
+use esp_hal::i2c::master::{Config as I2cConfig, I2c};
+use esp_hal::i2s::master::{Channels, DataFormat, I2s, TdmConfig};
+use esp_hal::main;
+use esp_hal::spi::master::Spi;
+use esp_hal::time::Rate;
+use esp_hal::tsens::{Config as TsensConfig, TemperatureSensor};
+use esp_println::println;
+
+use crate::presence::Presence;
+
+/// 主循环节拍。测速靠 1kHz 采样计数边沿,触摸由 IRQ 门控,两者都够用。
+const TICK_MILLIS: u32 = 1;
+
+/// 风扇策略周期。
+const FAN_TICKS: u32 = 100;
+
+/// 测速上报周期。
+const TACH_REPORT_TICKS: u32 = 1_000;
+
+/// 触摸复位释放后的等待时间,让控制器完成自检。
+const TOUCH_BOOT_MILLIS: u32 = 50;
+
+#[main]
+fn main() -> ! {
+    let peripherals = esp_hal::init(esp_hal::Config::default().with_cpu_clock(CpuClock::max()));
+    let delay = Delay::new();
+
+    // 1. 音频安全态先建立:`SD_MODE`(`GPIO7`)拉低,`GPIO6` 交给 I²S 外设输出静音位流。
+    //    这两步必须早于任何慢速初始化,见 `docs/AUDIO-VARIANT.md` §4.2 与 §五。
+    let sd_mode = Output::new(peripherals.GPIO7, Level::Low, OutputConfig::default());
+    let i2s = I2s::new(
+        peripherals.I2S0,
+        peripherals.DMA_CH0,
+        TdmConfig::new_tdm_philips()
+            .with_sample_rate(Rate::from_hz(audio::SAMPLE_RATE_HZ))
+            .with_data_format(DataFormat::Data16Channel16)
+            .with_channels(Channels::STEREO),
+    )
+    .expect("I2S0 configuration is static and valid");
+    // 本板只发不收:`TdmConfig` 两个方向都会申请时钟,接收侧立刻放掉。
+    drop(i2s.i2s_rx);
+    // `dma_buffers!` 会剥掉对齐包装,这里要的是 `DmaTxBuf::new` 接受的对齐切片。
+    let (audio_buffer, audio_descriptors) =
+        esp_hal::dma_buffers_impl!(audio::CHIME_BYTES, esp_hal::dma::CHUNK_SIZE);
+    let audio_tx = i2s
+        .i2s_tx
+        .with_bclk(peripherals.GPIO4)
+        .with_ws(peripherals.GPIO5)
+        .with_dout(peripherals.GPIO6)
+        .build();
+    let audio_buffer = DmaTxBuf::new(audio_descriptors, audio_buffer)
+        .expect("chime buffer is a whole number of DMA chunks");
+    let mut audio = audio::Audio::new(audio_tx, sd_mode, audio_buffer);
+
+    // 2. 背光默认关断;`FAN_EN` 上电已由 10kΩ 上拉使能,固件接管后保持使能。
+    let mut backlight = Output::new(peripherals.GPIO13, Level::High, OutputConfig::default());
+    let mut fan_enable = Output::new(peripherals.GPIO36, Level::High, OutputConfig::default());
+
+    // 3. 过 `CS`/`RES`/`TP_RESET` 的上电毛刺窗口,见 `docs/DISPLAY-TOUCH.md` §四。
+    delay.delay_micros(pinmap::POWER_ON_GLITCH_MICROS);
+
+    // 4. 屏:SPI2 + 直连 `CS`/`DC`/`RES`。
+    let spi = Spi::new(peripherals.SPI2, display::Display::spi_config())
+        .expect("SPI2 configuration is static and valid")
+        .with_sck(peripherals.GPIO12)
+        .with_mosi(peripherals.GPIO11);
+    let mut display = display::Display::new(
+        spi,
+        Output::new(peripherals.GPIO10, Level::Low, OutputConfig::default()),
+        Output::new(peripherals.GPIO15, Level::High, OutputConfig::default()),
+        Output::new(peripherals.GPIO14, Level::Low, OutputConfig::default()),
+    );
+    let display_ready = match display.init() {
+        Ok(()) => true,
+        Err(_) => {
+            println!("display: GC9307 init failed");
+            false
+        }
+    };
+    if display_ready {
+        let _ = display.fill(Rgb565::new(0, 0, 0));
+    }
+
+    // 5. 触摸:`TP_RESET` 先保持复位,初始化 `I2C2` 后再释放并探测。
+    let mut touch_reset = Output::new(peripherals.GPIO16, Level::Low, OutputConfig::default());
+    let i2c2 = I2c::new(peripherals.I2C0, I2cConfig::default())
+        .expect("I2C0 configuration is static and valid")
+        .with_sda(peripherals.GPIO8)
+        .with_scl(peripherals.GPIO9);
+    let touch_irq = Input::new(
+        peripherals.GPIO17,
+        InputConfig::default().with_pull(Pull::Up),
+    );
+    let mut touch = touch::Touch::new(i2c2, touch_irq, display::panel_size());
+
+    touch_reset.set_high();
+    delay.delay_millis(TOUCH_BOOT_MILLIS);
+
+    let touch_ready = match touch.probe() {
+        Ok(()) => true,
+        Err(_) => {
+            println!("touch: CST816D did not answer at {}", pinmap::TOUCH_ADDRESS);
+            false
+        }
+    };
+
+    // 6. `I2C1`:EEPROM 与电源板的在場判定。板不在場时探测失败即判缺失。
+    let mut i2c1 = I2c::new(peripherals.I2C1, I2cConfig::default())
+        .expect("I2C1 configuration is static and valid")
+        .with_sda(peripherals.GPIO47)
+        .with_scl(peripherals.GPIO48);
+
+    let mut eeprom_head = [0_u8; 2];
+    let eeprom_present = eeprom::read(&mut i2c1, 0x0000, &mut eeprom_head).is_ok();
+    let power_board = presence::probe(&mut i2c1, pinmap::INA226_ADDRESS, 0x00);
+
+    // 7. 其余只读输入:两条 FFC 链路与输出口状态。方向固定为输入,不驱动。
+    let _chrg_ok = Input::new(peripherals.GPIO18, InputConfig::default());
+    let _i2c1_int = Input::new(peripherals.GPIO33, InputConfig::default());
+    let _bms_int = Input::new(peripherals.GPIO34, InputConfig::default());
+    let _usb2_pg = Input::new(peripherals.GPIO41, InputConfig::default());
+
+    // 8. 风扇与测速。
+    let mut tach = fan::Tach::new(Input::new(
+        peripherals.GPIO35,
+        InputConfig::default().with_pull(Pull::Up),
+    ));
+    let mut fan_policy = fan::Policy::new();
+    let mut thermal = thermal::Thermal::new(
+        TemperatureSensor::new(peripherals.TSENS, TsensConfig::default())
+            .expect("TSENS configuration is static and valid"),
+    );
+
+    println!(
+        "panel: display={} touch={} eeprom={}",
+        display_ready, touch_ready, eeprom_present
+    );
+    println!(
+        "panel: power_board={} bms={}",
+        presence_name(power_board),
+        presence_name(presence::BMS)
+    );
+
+    // 9. 音频自检提示音,然后点亮背光。
+    audio.play_chime();
+    if display_ready && touch_ready {
+        backlight.set_low();
+    }
+
+    let mut ticks: u32 = 0;
+    let mut tach_total: u32 = 0;
+    let mut die_celsius: f32 = 0.0;
+
+    loop {
+        delay.delay_millis(TICK_MILLIS);
+        ticks = ticks.wrapping_add(1);
+
+        tach.poll();
+
+        if let Some(reading) = touch.poll() {
+            match reading.point {
+                Some((x, y)) => println!("touch: press x={} y={}", x, y),
+                None if reading.contact => println!(
+                    "touch: press raw=({}, {}) outside panel",
+                    reading.snapshot.raw_x, reading.snapshot.raw_y
+                ),
+                None => println!("touch: release"),
+            }
+        }
+
+        if ticks % FAN_TICKS == 0 {
+            die_celsius = thermal.read();
+            let enabled = fan_policy.update(Some(die_celsius), false, false);
+            if enabled {
+                fan_enable.set_high();
+            } else {
+                fan_enable.set_low();
+            }
+        }
+
+        if ticks % TACH_REPORT_TICKS == 0 {
+            let pulses = tach.take_pulses();
+            tach_total = tach_total.wrapping_add(pulses);
+            println!(
+                "fan: tach_edges={} total={} enabled={} die_c={:.1} calibrated={}",
+                pulses,
+                tach_total,
+                fan_policy.enabled(),
+                die_celsius,
+                thermal.is_calibrated()
+            );
+        }
+    }
+}
+
+fn presence_name(presence: Presence) -> &'static str {
+    match presence {
+        Presence::Present => "present",
+        Presence::Absent => "absent",
+        Presence::Unknown => "unknown",
+    }
+}

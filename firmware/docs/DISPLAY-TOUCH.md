@@ -11,7 +11,7 @@
 | `GC9307` | 显示控制器 | crate `gc9307-async`，`default-features = false` | `0.1.1`（`checksum d24356d377f936fa70378f3d0c98a0e700633f13a5be8fc1e204aa80ac40c76b`） |
 | `CST816D` | 电容触摸 | crate `cst816d`，默认同步构建；`async`、`defmt` 为可选特性 | `0.1.2`（`checksum e550967104d00530b4ff11b3bb7b315a111843fcbfff184d3bc19e396672d732`，`MIT OR Apache-2.0`，MSRV 1.85；`0.1.0`/`0.1.1` 已 yank） |
 
-两者都基于 `esp-hal` 1.0.0 与 `embedded-graphics-core` 0.4.1；工具链 `esp` channel，目标 `xtensa-esp32s3-none-elf`。
+两者都基于 `esp-hal` 1.3.0（配 `esp-bootloader-esp-idf` 0.7.0、`esp-println` 0.19.0、`esp-backtrace` 0.21.0）与 `embedded-graphics-core` 0.4.1；工具链 `esp` channel，目标 `xtensa-esp32s3-none-elf`。
 
 `cst816d` 面向 `embedded-hal` 1.0 的 `I2c` trait，`esp_hal::i2c::master::I2c` 在 Blocking 模式实现了该 trait，可直接传入。`async` 特性要求 `embedded-hal-async` 的 `I2c`，即 `esp-hal` 的 Async 驱动模式；该特性由 `#[cfg(feature = "async")]` 选择实现块，会翻转整张依赖图，不能与同步构建混用。
 
@@ -26,7 +26,7 @@
 | `SCLK` | 12 | SPI 时钟 |
 | `MOSI` | 11 | SPI 数据 |
 | `DC` | 10 | 数据/命令 |
-| `CS` | 21 | 片选，10kΩ 排阻上拉 |
+| `CS` | 15 | 片选，10kΩ 排阻上拉 |
 | `RES` | 14 | 复位，10kΩ 排阻下拉 |
 | 背光正 | 16P 第 2 触点 | 由 `BSS84AKW` 开关控制 |
 
@@ -51,7 +51,7 @@
 | `I2C2_SDA` | 8 | 4.7kΩ 上拉 |
 | `I2C2_SCL` | 9 | 4.7kΩ 上拉 |
 | `CTP_IRQ` | 17 | 4.7kΩ 上拉 |
-| `TP_RESET` | 22 | 10kΩ 排阻下拉 |
+| `TP_RESET` | 16 | 10kΩ 排阻下拉 |
 
 ### 3.2 驱动与协议
 
@@ -76,7 +76,7 @@ IRQ 保持低电平期间重复轮询会被状态机吞掉，避免对总线反�
 - 排阻为下拉，复位期间 `TP_RESET` 保持低。
 - `map_touch` 返回 `None` 表示该点不落在任何一个允许的坐标次序内，覆盖噪声、越界坐标与总线上遗留的抬手报文；调用方按无效输入丢弃，不要自行夹取。
 
-crate 不拥有任何引脚，也不含复位时序。`0.1.2` 已删除按 `TCA6408A` 扩展器写的 `panel` 模块（`0.1.0`/`0.1.1` 因此被 yank），本板的 `TP_RESET`=`GPIO22`、`RES`=`GPIO14`、`CS`=`GPIO21` 都是 `ESP32-S3` 直连 GPIO，时序由固件按 §四 负责。
+crate 不拥有任何引脚，也不含复位时序。`0.1.2` 已删除按 `TCA6408A` 扩展器写的 `panel` 模块（`0.1.0`/`0.1.1` 因此被 yank），本板的 `TP_RESET`=`GPIO16`、`RES`=`GPIO14`、`CS`=`GPIO15` 都是 `ESP32-S3` 直连 GPIO，时序由固件按 §四 负责。
 
 ---
 
