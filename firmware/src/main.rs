@@ -168,6 +168,12 @@ fn main() -> ! {
     };
 
     // 6. `I2C1`:EEPROM 与电源板的在場判定。板不在場时探测失败即判缺失。
+    //
+    //    网表把 `SDA` 放在第 36 脚、`SCL` 放在第 37 脚;数据手册引脚表把这两脚列为
+    //    `GPIO48`/`GPIO47`,因此 `SDA` = `GPIO48`、`SCL` = `GPIO47`。同一份手册的
+    //    脚注写成「`SPICLK_N` and `SPICLK_P` (`GPIO47` and `GPIO48`)」,列举顺序与引脚
+    //    表相反,照脚注接会把两线交换。2026-12-15 实机两种接法各测一次:`0x50` 只在
+    //    `GPIO48` 作 `SDA` 时应答,与引脚表一致。
     let mut i2c1 = I2c::new(peripherals.I2C1, i2c_config())
         .expect("I2C1 configuration is static and valid")
         .with_sda(peripherals.GPIO48)
