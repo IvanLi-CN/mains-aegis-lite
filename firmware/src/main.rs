@@ -52,6 +52,9 @@ const FAN_TICKS: u32 = 100;
 /// 测速上报周期。
 const TACH_REPORT_TICKS: u32 = 1_000;
 
+/// 找屏阶段背光方波的半周期,即 1Hz。
+const BACKLIGHT_TICKS: u32 = 1_000;
+
 /// 触摸复位释放后的等待时间,让控制器完成自检。
 const TOUCH_BOOT_MILLIS: u32 = 50;
 
@@ -205,9 +208,8 @@ fn main() -> ! {
 
     // 9. 音频自检音持续循环,然后点亮背光。
     audio.poll();
-    if display_ready {
-        backlight.set_low();
-    }
+    backlight.set_low();
+    let mut backlight_on = true;
 
     let mut ticks: u32 = 0;
     let mut tach_total: u32 = 0;
@@ -241,6 +243,18 @@ fn main() -> ! {
             } else {
                 fan_enable.set_low();
             }
+        }
+
+        // 找屏阶段把背光做成 1Hz 方波:模组、开关管、16P 第 2 触点任一段通,
+        // 屏都会跟着一亮一灭;全黑则说明这几段都没电。
+        if ticks % BACKLIGHT_TICKS == 0 {
+            backlight_on = !backlight_on;
+            if backlight_on {
+                backlight.set_low();
+            } else {
+                backlight.set_high();
+            }
+            println!("backlight: {}", if backlight_on { "on" } else { "off" });
         }
 
         if ticks % TACH_REPORT_TICKS == 0 {
