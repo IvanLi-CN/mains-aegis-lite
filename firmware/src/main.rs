@@ -67,6 +67,24 @@ fn i2c_config() -> I2cConfig {
     I2cConfig::default().with_software_timeout(SoftwareTimeout::PerByte(Duration::from_millis(1)))
 }
 
+/// 回读 `BLK` 焊盘的实际电平。
+///
+/// `BLK` 是纯输出脚,没有回读路径,`Output::new` 也不打开焊盘的输入缓冲,
+/// 所以必须先把 IO_MUX 的 `FUN_IE` 置起来,否则 `GPIO_IN` 对该位恒为 0。
+fn blk_pad_low() -> bool {
+    const GPIO_IN: u32 = 0x6000_403c;
+    const IO_MUX_BLK: u32 = 0x6000_9004 + 4 * 13;
+    const FUN_IE: u32 = 1 << 9;
+
+    let pad = unsafe { core::ptr::read_volatile(IO_MUX_BLK as *const u32) };
+    if pad & FUN_IE == 0 {
+        unsafe { core::ptr::write_volatile(IO_MUX_BLK as *mut u32, pad | FUN_IE) };
+    }
+
+    let bits: u32 = unsafe { core::ptr::read_volatile(GPIO_IN as *const u32) };
+    bits & (1 << 13) == 0
+}
+
 #[main]
 fn main() -> ! {
     let peripherals = esp_hal::init(esp_hal::Config::default().with_cpu_clock(CpuClock::max()));
@@ -254,7 +272,26 @@ fn main() -> ! {
             } else {
                 backlight.set_high();
             }
-            println!("backlight: {}", if backlight_on { "on" } else { "off" });
+            delay.delay_micros(5);
+            let pad_low = blk_pad_low();
+
+            // 与背光同相翻转整屏:背光完全不亮时,借着外部光源仍能看出画面在动,
+            // 因此「屏没数据」与「背光没电」可以分开判定。
+            if display_ready {
+                let color = if pad_low {
+                    Rgb565::new(31, 63, 31)
+                } else {
+                    Rgb565::new(31, 0, 0)
+                };
+                let _ = display.fill(color);
+            }
+
+            println!(
+                "backlight: {} pad={} image={}",
+                if backlight_on { "on" } else { "off" },
+                if pad_low { "low" } else { "high" },
+                if pad_low { "white" } else { "red" }
+            );
         }
 
         if ticks % TACH_REPORT_TICKS == 0 {
