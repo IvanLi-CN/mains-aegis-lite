@@ -63,7 +63,22 @@ const BACKLIGHT_HIGH_TICKS: u32 = 1_000;
 const TOUCH_BOOT_MILLIS: u32 = 50;
 
 /// `BLK` 连通性自检的保持时间。够万用表读出稳态,又不至于明显拖慢启动。
-const BLK_PROBE_MILLIS: u32 = 2_000;
+const BLK_PROBE_MILLIS: u32 = 3_000;
+
+/// `BLK` 上拉探针的保持时间。用来分辨「悬空」与「对地短路」,不需要读数时间。
+const BLK_PULLUP_MILLIS: u32 = 300;
+
+/// 两只对照探针的保持时间。
+const CONTROL_PROBE_MILLIS: u32 = 100;
+
+/// 探针读数转成日志文本。
+fn level(high: bool) -> &'static str {
+    if high {
+        "high"
+    } else {
+        "low"
+    }
+}
 
 /// 两条 I²C 总线共用的配置:100kHz + 按字节的软件超时。
 ///
@@ -106,50 +121,81 @@ fn main() -> ! {
         .expect("chime buffer is a whole number of DMA chunks");
     let mut audio = audio::Audio::new(audio_tx, sd_mode, audio_buffer);
 
-    // 2. 背光默认关断。建 `Output` 之前先做一次连通性自检:把 `BLK` 放开成输入 +
-    //    内部下拉(约 45kΩ)。这条网络在板上有 10kΩ 上拉到 `3V3`:焊盘若真接在
-    //    网络上,分压约 2.7V,读回高;焊盘若与网络断开,内部下拉只能把悬空的
-    //    焊盘按到地,读回低。探针用完即丢,引脚随即交给 `Output`,所以用
-    //    `steal()` 取回,不存在两个所有者。
-    //    对照探针打在 `I2C2_SCL`(`GPIO9`)上:那条网络在板上有 4.7kΩ 上拉到 `3V3`,
-    //    同样的下拉必须读高,否则是探针方法本身不成立。
+    // 2. 背光默认关断。建 `Output` 之前先用一对探针判定 `BLK` 焊盘与这条网络的关系,
+    //    两次都只动引脚内部上下拉(典型 45kΩ),完全不碰输出级:
+    //    - 下拉:网络上有 10kΩ 上拉到 `3V3`,焊盘若真在网上,分压约 2.7V,高于
+    //      `VIH` 的 0.75 × VDD ≈ 2.48V,读高;焊盘脱网才会被 45kΩ 按到地。
+    //    - 上拉:焊盘悬空时被 45kΩ 抬到 `3V3`,读高;只有被别处硬拉到地才读低。
+    //    于是「下拉低 + 上拉高」是脱网悬空,「两条都低」是对地短路。
+    //    对照打在 `GPIO46` 上:网表里该脚空置,焊盘确实悬空,内部下拉必须读低、
+    //    上拉必须读高;两条都对不上就说明上下拉本身没生效,这次判定作废。
     {
-        let mut control = Input::new(
-            unsafe { esp_hal::gpio::AnyPin::steal(9) },
-            InputConfig::default().with_pull(Pull::Down),
-        );
-        delay.delay_millis(200);
+        let control_pull_down = {
+            let mut pin = Input::new(
+                unsafe { esp_hal::gpio::AnyPin::steal(46) },
+                InputConfig::default().with_pull(Pull::Down),
+            );
+            delay.delay_millis(CONTROL_PROBE_MILLIS);
+            let high = pin.is_high();
+            pin.apply_config(&InputConfig::default());
+            high
+        };
+        let control_pull_up = {
+            let mut pin = Input::new(
+                unsafe { esp_hal::gpio::AnyPin::steal(46) },
+                InputConfig::default().with_pull(Pull::Up),
+            );
+            delay.delay_millis(CONTROL_PROBE_MILLIS);
+            let high = pin.is_high();
+            pin.apply_config(&InputConfig::default());
+            high
+        };
+
         println!(
-            "blk: control gpio9 with 45k pull-down, pad={}",
-            if control.is_high() { "high" } else { "low" }
+            "blk: control gpio46 pull-down={} pull-up={}",
+            level(control_pull_down),
+            level(control_pull_up)
         );
-        control.apply_config(&InputConfig::default());
     }
 
-    let blk_net_connected = {
-        let probe = Input::new(
-            peripherals.GPIO13,
+    let blk_pull_down = {
+        println!(
+            "blk: pull-down window opens for {}ms, meter the BLK net now",
+            BLK_PROBE_MILLIS
+        );
+        let mut probe = Input::new(
+            unsafe { esp_hal::gpio::AnyPin::steal(13) },
             InputConfig::default().with_pull(Pull::Down),
         );
         delay.delay_millis(BLK_PROBE_MILLIS);
-        probe.is_high()
+        let high = probe.is_high();
+        probe.apply_config(&InputConfig::default());
+        high
+    };
+    let blk_pull_up = {
+        let mut probe = Input::new(
+            unsafe { esp_hal::gpio::AnyPin::steal(13) },
+            InputConfig::default().with_pull(Pull::Up),
+        );
+        delay.delay_millis(BLK_PULLUP_MILLIS);
+        let high = probe.is_high();
+        probe.apply_config(&InputConfig::default());
+        high
     };
     println!(
-        "blk: {}ms with 45k pull-down, pad={} => {}",
+        "blk: {}ms pull-down={} {}ms pull-up={} => {}",
         BLK_PROBE_MILLIS,
-        if blk_net_connected { "high" } else { "low" },
-        if blk_net_connected {
-            "pad sits on the BLK net"
-        } else {
-            "pad is open, the 10k pull-up is unreachable"
+        level(blk_pull_down),
+        BLK_PULLUP_MILLIS,
+        level(blk_pull_up),
+        match (blk_pull_down, blk_pull_up) {
+            (true, _) => "pad sits on the BLK net",
+            (false, true) => "pad floats, the BLK net does not reach it",
+            (false, false) => "pad is held low, shorted to ground",
         }
     );
 
-    let mut backlight = Output::new(
-        unsafe { esp_hal::peripherals::GPIO13::steal() },
-        Level::High,
-        OutputConfig::default(),
-    );
+    let mut backlight = Output::new(peripherals.GPIO13, Level::High, OutputConfig::default());
     // `FAN_EN` 上电已由 10kΩ 上拉使能,固件接管后保持使能。
     let mut fan_enable = Output::new(peripherals.GPIO36, Level::High, OutputConfig::default());
 
