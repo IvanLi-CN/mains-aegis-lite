@@ -9,3 +9,12 @@ UPS 项目。
   - 例外：从外部导入的原始资料（`hardware/netlist/*.enet`）保留其自带的位号与属性，不作改写。
   - 校验：`python3 tools/check_no_designators.py`，命中即以非零退出。
 - 板与板之间的连接只走 FFC，三条链路都是同面直连排线；触点对应见 `hardware/netlist/DESIGN.md`。
+
+## 目录
+
+| 目录 | 内容 |
+|---|---|
+| `hardware/netlist/` | 导入的网表与由其推导出的板内设计信息 |
+| `firmware/docs/` | 固件决策与实现基线（单板实现要求、音频变体选型） |
+| `docs/` | 数据手册原件、提取文本与来源记录（`docs/datasheets/`） |
+| `tools/` | 校验脚本 |

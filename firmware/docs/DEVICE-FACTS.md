@@ -1,0 +1,121 @@
+# 前面板器件事实与缺口
+
+本文件只记录**前面板固件实现所依赖的器件事实**：型号、地址、格式、出处，以及缺口。硬件连接见 `../../hardware/netlist/DESIGN-panel.md`。
+
+每条事实都必须能追溯到三类出处之一：**导入网表**、**`docs/datasheets/` 内的数据手册**、或**固件源码**。没有出处的条目一律列进缺口，不作为实现依据。
+
+全文以**器件型号**与**网络名**作标识。
+
+---
+
+## 一、已确认事实
+
+### 1.1 主控
+
+| 项 | 值 | 出处 |
+|---|---|---|
+| 型号 | `ESP32-S3FH4R2` | `hardware/netlist/panel.enet` |
+| 封装内存储 | 4MB Quad SPI flash + 2MB Quad SPI PSRAM | `docs/datasheets/esp32-s3-fh4r2/` |
+| 方案 | 按缺省方案：不单独设计分区表，不烧额外 eFuse | 决策 |
+| 32kHz 晶振 | 无；`XTAL_32K_P`/`XTAL_32K_N` 改作 `CS`/`TP_RESET` | `DESIGN-panel.md` §1.4 |
+| VDD_SPI | 接 `3V3` | `DESIGN-panel.md` §1.1 |
+
+### 1.2 屏
+
+| 项 | 值 | 出处 |
+|---|---|---|
+| 驱动 IC | `GC9307` | 屏模组规格 + `docs/datasheets/GC9307/` |
+| 接口 | SPI | `DESIGN-panel.md` §七 |
+| 引脚 | `DC`=`GPIO10`、`MOSI`=`GPIO11`、`SCLK`=`GPIO12`、`CS`=`GPIO21`、`RES`=`GPIO14` | `DESIGN-panel.md` §1.7 |
+| 背光 | `GPIO13` 低电平点亮 | `DESIGN-panel.md` §七 |
+| 驱动 | `gc9307-async` 0.1.1 | `DISPLAY-TOUCH.md` §一 |
+
+### 1.3 触摸
+
+| 项 | 值 | 出处 |
+|---|---|---|
+| 型号 | `CST816D` | 屏模组规格 + `docs/datasheets/CST816D/` |
+| 接口 | I²C2 | `DESIGN-panel.md` §七 |
+| 7 位地址 | `0x15` | `docs/datasheets/CST816D/CST816D.md`（地址表） |
+| 中断 | `CTP_IRQ`=`GPIO17`，4.7kΩ 上拉 | `DESIGN-panel.md` §七 |
+| 复位 | `TP_RESET`=`GPIO22`，10kΩ 下拉 | `DESIGN-panel.md` §七 |
+| 驱动 | crate `cst816d` `0.1.2`（仓库 `IvanLi-CN/cst816d-rs`，`MIT OR Apache-2.0`；`0.1.0`/`0.1.1` 已 yank，无 `panel` 模块） | `DISPLAY-TOUCH.md` §一；crates.io 元数据 |
+| 读取协议 | 起始寄存器 `0x01`，读 6 字节；`probe()` 判在場 | `DISPLAY-TOUCH.md` §3.2 |
+
+### 1.4 EEPROM
+
+| 项 | 值 | 出处 |
+|---|---|---|
+| 型号 | `M24C64-FMC6TG` | `hardware/netlist/panel.enet` |
+| 接口 | I²C1 | `DESIGN-panel.md` §十 |
+| 7 位地址 | `0x50`（`E2`/`E1`/`E0` 接地 → `1010 000`） | `docs/datasheets/M24C64/M24C64-FMC6TG.md` §2.3 与 Table 5 |
+| 容量 | 64kbit（8KB） | 同上，Features 页 |
+| 页大小 | 32 字节 | 同上，Features 页 |
+| 写周期 | 字节写与页写均在 5ms 内 | 同上，Features 页 |
+| 写保护 | `WC` 接地，随时可写 | `DESIGN-panel.md` §十 |
+
+### 1.5 音频
+
+| 项 | 值 | 出处 |
+|---|---|---|
+| 变体 | 只做变体甲（`MAX98357A` + 扬声器） | `AUDIO-VARIANT.md` |
+| I²S 格式 | TDM Philips | `AUDIO-VARIANT.md` |
+| 采样率 | 8000Hz | `AUDIO-VARIANT.md`（沿用上位项目的提示音方案，待本项目确认） |
+| 引脚 | `BCLK`=`GPIO4`、`LRCLK`=`GPIO5`、`DOUT`=`GPIO6`、`SD_MODE`=`GPIO7` | `DESIGN-panel.md` §1.7 |
+| 增益 | `GAIN_SLOT` 接 `GND`，12dB | `DESIGN-panel.md` §5.1 |
+
+### 1.6 风扇
+
+| 项 | 值 | 出处 |
+|---|---|---|
+| 负载开关 | `SY6280AAC`，`EN`=`GPIO36`，10kΩ 上拉，上电即开 | `DESIGN-panel.md` §8.1 |
+| 测速 | `FAN_TACH`=`GPIO35`，10kΩ 上拉 `3V3` | `DESIGN-panel.md` §8.3 |
+| 控制策略 | 充放电使能；余下任一路 > 40°C 使能 | `PANEL-STANDALONE.md` §4.1 |
+
+### 1.7 按键
+
+| 项 | 值 | 出处 |
+|---|---|---|
+| 复位 | `CHIP_EN` 经 `TS-KG89U-AT25F` 到 `GND` | `DESIGN-panel.md` §六 |
+| 启动 | `BOOT0` 经 `TS-KG89U-AT25F` 到 `GND`；按住上电进下载模式由 ROM 处理 | `DESIGN-panel.md` §六 |
+| 五向开关 | 不贴：与扬声器二选一，本版选扬声器。`GPIO42`-`GPIO45` 属未使用引脚，保持复位缺省状态 | `DESIGN-panel.md` §六、`PANEL-STANDALONE.md` §七 |
+
+---
+
+## 二、资料库
+
+数据手册在 `docs/datasheets/`，每条含 PDF、提取 Markdown 与 `lock.json`（来源 URL、SHA256、生成器）：
+
+| 器件 | 状态 | 来源 |
+|---|---|---|
+| `GC9307` | 已入库 | GalaxyCore，经 `datasheet4u` 镜像 |
+| `CST816D` | 已入库 | Hynitron，经 Waveshare 分发 |
+| `ESP32-S3` | 已入库（PDF + Markdown + 图片），Datasheet v2.2 | Espressif 官方 |
+| `M24C64` | 已入库（PDF + 文本提取） | STMicroelectronics 官方 |
+
+---
+
+## 三、缺口
+
+| 缺口 | 影响 | 处理 |
+|---|---|---|
+| EEPROM 键集与格式 | 无法持久化“当前输出模式”等配置 | 单板阶段定义最小键集：版本号、序列号、输出模式、标定值占位 |
+| 8kHz 采样率是否为本项目要求 | 现为沿用上位项目，未在本文档给出本项目理由 | 明确记录选择理由或改为可配置 |
+| 面板侧温度来源 | 本板无独立温度传感器，只能用 `ESP32-S3` 内部传感器 | 精度有限，仅作粗略判据 |
+| 屏分辨率与像素格式 | 影响帧缓冲尺寸 | 由 `gc9307-async` 与模组规格读取 |
+| `CST816D` 坐标方向 | 影响触摸命中 | 实物标定后写入 EEPROM |
+
+---
+
+## 四、固件实现的确定性边界
+
+| 层 | 是否可稳定实现 | 依据 |
+|---|---|---|
+| GPIO 分配与初始化顺序 | 是 | `DESIGN-panel.md` §1.7、本文件 |
+| 屏点亮与静态画面 | 是 | 本文件 §1.2、`DISPLAY-TOUCH.md` |
+| 触摸读取 | 是 | 本文件 §1.3、`DISPLAY-TOUCH.md` |
+| EEPROM 读写 | 是 | 本文件 §1.4 |
+| 音频播放与空闲关断 | 是 | `AUDIO-VARIANT.md` |
+| 风扇开关与测速 | 是 | 本文件 §1.6 |
+| 按键扫描 | 否 | 五向开关不贴、无实物可测，不实现也不留接口，见本文件 §1.7 |
+| 电源与电池读数 | 否 | 依赖其他板，见 `PANEL-STANDALONE.md` §三 |
