@@ -1,10 +1,10 @@
 //! 音频:I²S 输出与 `SD_MODE` 时序。
 //!
-//! 只实现变体甲(功放 + 扬声器),见 `docs/AUDIO-VARIANT.md`。当前是找声音的排障
-//! 版本:上电后把 1kHz 正弦按整秒分段连续送出,不再自动停播,便于在板上量
-//! `DIN`/`BCLK`/`LRCLK` 与功放输出,也便于直接听扬声器。停播顺序仍按手册,
-//! 只是循环期间不进入停播态。
+//! 只实现变体甲(功放 + 扬声器),见 `docs/AUDIO-VARIANT.md`。上电后送出
+//! `SEGMENT_LIMIT` 段 1kHz 正弦即按手册顺序停播(先关 `SD_MODE`,等 FIFO 播完,
+//! 再停时钟),之后 `poll` 不再做事。自检音只在上电时响一次,不常驻发声。
 
+use esp_hal::delay::Delay;
 use esp_hal::dma::DmaTxBuf;
 use esp_hal::gpio::Output;
 use esp_hal::i2s::master::{I2sTx, I2sTxDmaTransfer};
@@ -30,6 +30,12 @@ const SINE_1KHZ: [i16; 8] = [0, 8192, 11585, 8192, 0, -8192, -11585, -8192];
 /// 心跳间隔:每播这么多段打一行日志。
 const REPORT_SEGMENTS: u32 = 5;
 
+/// 自检音播几段就停。够听清、够量波形,又不会变成常驻长鸣。
+const SEGMENT_LIMIT: u32 = 2;
+
+/// 停时钟前留给 FIFO 的余量。手册要求 `SD_MODE` 先进入关断,时钟才能停。
+const CLOCK_RUNOUT_MILLIS: u32 = 2;
+
 enum State<'d> {
     Idle(I2sTx<'d, Blocking>, DmaTxBuf),
     Playing(I2sTxDmaTransfer<'d, Blocking, DmaTxBuf>),
@@ -40,6 +46,7 @@ pub struct Audio<'d> {
     sd_mode: Output<'d>,
     segments: u32,
     failed: bool,
+    stopped: bool,
 }
 
 impl<'d> Audio<'d> {
@@ -49,11 +56,12 @@ impl<'d> Audio<'d> {
             sd_mode,
             segments: 0,
             failed: false,
+            stopped: false,
         }
     }
 
-    /// 连续播放:上一段排空后立刻续下一段,每次调用只占用一个缓冲段的时长,
-    /// 主循环的风扇、测速与触摸照常运行。
+    /// 续播下一段,或者播满 `SEGMENT_LIMIT` 段后按手册顺序停播。每次调用只占用
+    /// 一个缓冲段的时长,主循环的风扇、测速与触摸照常运行。
     pub fn poll(&mut self) {
         let Some(state) = self.state.take() else {
             return;
@@ -69,6 +77,21 @@ impl<'d> Audio<'d> {
             }
             State::Idle(tx, buffer) => (tx, buffer),
         };
+
+        if self.segments >= SEGMENT_LIMIT {
+            if !self.stopped {
+                // 先关 `SD_MODE`,再让时钟跑完 FIFO,最后停时钟;顺序反了会留下直流偏置。
+                self.sd_mode.set_low();
+                Delay::new().delay_millis(CLOCK_RUNOUT_MILLIS);
+                drop(tx);
+                self.stopped = true;
+                println!(
+                    "audio: {} segment(s) done, amplifier shut down",
+                    self.segments
+                );
+            }
+            return;
+        }
 
         let mut buffer = buffer;
         if self.segments == 0 {
