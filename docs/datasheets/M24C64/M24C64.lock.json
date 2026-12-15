@@ -1,0 +1,25 @@
+{
+  "artifacts": {
+    "md": {
+      "path": "M24C64-FMC6TG.md",
+      "sha256": "fa0f8ee958cf30bc47d5e0e9f93041595154dc7a3c0a6fddb6492da20d7dfbee"
+    },
+    "pdf": {
+      "path": "M24C64-FMC6TG.pdf",
+      "sha256": "c95123bad692fd893d79b66bd17551a0b22f7e2b7ce255ee002f052a6d65627a"
+    }
+  },
+  "generated_at_utc": "2026-12-12T10:10:00+00:00",
+  "generator": {
+    "source_pdf": "https://www.st.com/resource/en/datasheet/m24c64-f.pdf",
+    "tool": "pdftotext -layout"
+  },
+  "schema": "codex.hardware-doc-ingest.lock.v1",
+  "slug": "M24C64",
+  "source": {
+    "doc_type": "datasheet",
+    "part": "M24C64-FMC6TG",
+    "url": "https://www.st.com/resource/en/datasheet/m24c64-f.pdf",
+    "vendor": "STMicroelectronics"
+  }
+}
