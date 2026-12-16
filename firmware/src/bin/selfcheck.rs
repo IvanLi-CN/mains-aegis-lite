@@ -394,58 +394,123 @@ fn touch_check(delay: &Delay) {
     observe_pulses(delay, 16, "contact13", 400_000);
     observe_pulses(delay, 17, "contact12", 400_000);
 
-    // 复位按网表定义打在触点 13。曾怀疑复位其实落在触点 12,于是把 16、17 与两者
-    // 同时都试过一遍:两种接法 × 三种组合全部无 ACK,该假设不成立。会去驱动未知
-    // 线路的组合因此不再保留,只留定义明确的那一条。
+    // 复位按网表定义打在触点 13:先按手册给一次低脉冲。
     pulse_low(delay, 16);
     delay.delay_millis(TOUCH_SETTLE_MILLIS);
 
-    for (sda, scl) in [(8_u8, 9_u8), (9, 8)] {
-        let sda_idle = Input::new(
-            unsafe { AnyPin::steal(sda) },
-            InputConfig::default().with_pull(Pull::Up),
-        );
-        let scl_idle = Input::new(
-            unsafe { AnyPin::steal(scl) },
-            InputConfig::default().with_pull(Pull::Up),
-        );
-        delay.delay_millis(1);
-        let (sda_high, scl_high) = (sda_idle.is_high(), scl_idle.is_high());
-        drop(sda_idle);
-        drop(scl_idle);
-
-        match scan_bus(sda, scl) {
-            Some(address) => {
-                let mut bus = touch_bus(sda, scl);
-                let mut id = [0_u8; 1];
-                match bus.write_read(0x15, &[0xA7], &mut id) {
-                    Ok(()) => println!(
-                        "touch: sda=gpio{} scl=gpio{} idle sda={} scl={} => ack 0x{:02x} chip id 0x{:02x}",
-                        sda,
-                        scl,
-                        level_text(sda_high),
-                        level_text(scl_high),
-                        address,
-                        id[0]
-                    ),
-                    Err(_) => println!(
-                        "touch: sda=gpio{} scl=gpio{} idle sda={} scl={} => ack 0x{:02x}, chip id read failed",
-                        sda,
-                        scl,
-                        level_text(sda_high),
-                        level_text(scl_high),
-                        address
-                    ),
-                }
-            }
-            None => println!(
-                "touch: sda=gpio{} scl=gpio{} idle sda={} scl={} => no ack",
-                sda,
-                scl,
-                level_text(sda_high),
-                level_text(scl_high)
-            ),
+    // 触点 13 的持有态直接决定芯片是否处于复位,而「放过一次低脉冲后由谁撑着这条线」
+    // 此前从未单独验证。三种态各扫一次总线:
+    // - open:不驱动,线由模组侧自己撑住;
+    // - high:推挽拉高,主控明确保证芯片不在复位;
+    // - low :推挽拉低,芯片被按在复位里。这一态是矩阵的对照,它必须给出与前两者
+    //   不同的结果,否则说明扫描根本没反映复位电平。
+    for hold in [ResetHold::Open, ResetHold::High, ResetHold::Low] {
+        hold_reset(hold);
+        delay.delay_millis(TOUCH_SETTLE_MILLIS);
+        for (sda, scl) in [(8_u8, 9_u8), (9, 8)] {
+            scan_and_report(delay, sda, scl, hold.label());
         }
+    }
+
+    // 收尾时把复位线明确拉高:主固件就是以推挽高电平让触摸芯片工作的。
+    hold_reset(ResetHold::High);
+}
+
+/// 触点 13(复位线)的持有态。
+#[derive(Clone, Copy)]
+enum ResetHold {
+    /// 不驱动,线由模组侧自己撑住。
+    Open,
+    /// 推挽拉高,主控明确让芯片处于非复位。
+    High,
+    /// 推挽拉低,芯片被按在复位里。
+    Low,
+}
+
+impl ResetHold {
+    fn label(self) -> &'static str {
+        match self {
+            ResetHold::Open => "open",
+            ResetHold::High => "high",
+            ResetHold::Low => "low",
+        }
+    }
+}
+
+/// 把触点 13 置成给定持有态。
+///
+/// 句柄丢掉后焊盘保持配置(esp-hal 的 `Output` 没有 `Drop` 复位),所以这里不必
+/// 长期持有 token;下一次调用会用 `steal()` 重新接管同一条线。
+fn hold_reset(hold: ResetHold) {
+    const GPIO: u8 = 16;
+    let config = OutputConfig::default().with_drive_strength(DriveStrength::_20mA);
+    match hold {
+        ResetHold::Open => drop(Input::new(
+            unsafe { AnyPin::steal(GPIO) },
+            InputConfig::default(),
+        )),
+        ResetHold::High => drop(Output::new(
+            unsafe { AnyPin::steal(GPIO) },
+            Level::High,
+            config,
+        )),
+        ResetHold::Low => drop(Output::new(
+            unsafe { AnyPin::steal(GPIO) },
+            Level::Low,
+            config,
+        )),
+    }
+}
+
+/// 扫一遍 `I2C2` 全地址段,按「持有态 + 接法」打一行。
+fn scan_and_report(delay: &Delay, sda: u8, scl: u8, tag: &str) {
+    let sda_idle = Input::new(
+        unsafe { AnyPin::steal(sda) },
+        InputConfig::default().with_pull(Pull::Up),
+    );
+    let scl_idle = Input::new(
+        unsafe { AnyPin::steal(scl) },
+        InputConfig::default().with_pull(Pull::Up),
+    );
+    delay.delay_millis(1);
+    let (sda_high, scl_high) = (sda_idle.is_high(), scl_idle.is_high());
+    drop(sda_idle);
+    drop(scl_idle);
+
+    match scan_bus(sda, scl) {
+        Some(address) => {
+            let mut bus = touch_bus(sda, scl);
+            let mut id = [0_u8; 1];
+            match bus.write_read(0x15, &[0xA7], &mut id) {
+                Ok(()) => println!(
+                    "touch: reset={} sda=gpio{} scl=gpio{} idle sda={} scl={} => ack 0x{:02x} chip id 0x{:02x}",
+                    tag,
+                    sda,
+                    scl,
+                    level_text(sda_high),
+                    level_text(scl_high),
+                    address,
+                    id[0]
+                ),
+                Err(_) => println!(
+                    "touch: reset={} sda=gpio{} scl=gpio{} idle sda={} scl={} => ack 0x{:02x}, chip id read failed",
+                    tag,
+                    sda,
+                    scl,
+                    level_text(sda_high),
+                    level_text(scl_high),
+                    address
+                ),
+            }
+        }
+        None => println!(
+            "touch: reset={} sda=gpio{} scl=gpio{} idle sda={} scl={} => no ack",
+            tag,
+            sda,
+            scl,
+            level_text(sda_high),
+            level_text(scl_high)
+        ),
     }
 }
 
