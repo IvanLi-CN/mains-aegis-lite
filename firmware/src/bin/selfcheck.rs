@@ -213,6 +213,9 @@ enum Verdict {
     Conducts,
     Open(&'static str),
     HeldLow,
+    /// 本应被下拉的网络在没有任何内部上下拉时已经读高:有源器件把它顶住了,
+    /// 面板那只下拉因此测不出来,也不该算作封装故障。
+    HeldHigh,
 }
 
 /// 采样一次引脚电平,随后把上下拉复位成缺省。
@@ -246,7 +249,9 @@ fn classify(delay: &Delay, net: &Net) -> (bool, bool, Verdict) {
         }
         External::Down(value) => {
             let pulled_up = sample(delay, net.gpio, Pull::Up);
-            let verdict = if pulled_up {
+            let verdict = if idle {
+                Verdict::HeldHigh
+            } else if pulled_up {
                 Verdict::Open(value)
             } else {
                 Verdict::Conducts
@@ -298,12 +303,15 @@ fn main() -> ! {
 
 fn report(delay: &Delay, round: u32, verbose: bool) {
     let mut conducting = [false; NET_COUNT];
+    // 只有「开路」才是封装问题;被有源器件按低的网络不该把整颗排阻算进去。
+    let mut open_leg = [false; NET_COUNT];
     let mut failed = 0_u32;
 
     println!("--- round {} ---", round);
     for (index, net) in NETS.iter().enumerate() {
         let (idle, opposite, verdict) = classify(delay, net);
         conducting[index] = matches!(verdict, Verdict::Conducts);
+        open_leg[index] = matches!(verdict, Verdict::Open(_));
         if !conducting[index] {
             failed += 1;
         }
@@ -327,6 +335,7 @@ fn report(delay: &Delay, round: u32, verbose: bool) {
             Verdict::Conducts => println!("ok"),
             Verdict::Open(value) => println!("open, the {} leg does not reach the pad", value),
             Verdict::HeldLow => println!("held-low, {} drives it", net.driver),
+            Verdict::HeldHigh => println!("held-high, {} drives it", net.driver),
         }
     }
 
@@ -338,20 +347,25 @@ fn report(delay: &Delay, round: u32, verbose: bool) {
 
     for array in ARRAYS {
         let mut good = 0_usize;
+        let mut open = 0_usize;
         for member in array.members {
             if let Some(index) = NETS.iter().position(|net| net.name == *member) {
                 if conducting[index] {
                     good += 1;
                 }
+                if open_leg[index] {
+                    open += 1;
+                }
             }
         }
-        if good < array.members.len() {
+        if open > 0 {
             println!(
-                "array {} {{{}}}: {}/{} conducting => reflow the whole package",
+                "array {} {{{}}}: {}/{} conducting, {} open => reflow the whole package",
                 array.value,
                 array.preview,
                 good,
-                array.members.len()
+                array.members.len(),
+                open
             );
         }
     }

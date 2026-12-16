@@ -140,10 +140,6 @@ fn main() -> ! {
 
     // 5. 触摸:`TP_RESET` 先保持复位,初始化 `I2C2` 后再释放并探测。
     let mut touch_reset = Output::new(peripherals.GPIO16, Level::Low, OutputConfig::default());
-    let i2c2 = I2c::new(peripherals.I2C0, i2c_config())
-        .expect("I2C0 configuration is static and valid")
-        .with_sda(peripherals.GPIO8)
-        .with_scl(peripherals.GPIO9);
     let touch_irq = Input::new(
         peripherals.GPIO17,
         InputConfig::default().with_pull(Pull::Up),
@@ -151,6 +147,11 @@ fn main() -> ! {
 
     touch_reset.set_high();
     delay.delay_millis(TOUCH_BOOT_MILLIS);
+
+    let i2c2 = I2c::new(peripherals.I2C0, i2c_config())
+        .expect("I2C0 configuration is static and valid")
+        .with_sda(peripherals.GPIO8)
+        .with_scl(peripherals.GPIO9);
 
     let mut touch = touch::Touch::new(i2c2, touch_irq, display::panel_size());
 
