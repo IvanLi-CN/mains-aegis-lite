@@ -17,4 +17,5 @@ UPS 项目。
 | `hardware/netlist/` | 导入的网表与由其推导出的板内设计信息 |
 | `firmware/docs/` | 固件决策与实现基线（单板实现要求、音频变体选型） |
 | `docs/` | 数据手册原件、提取文本与来源记录（`docs/datasheets/`） |
+| `docs/solutions/` | 可复用的处置经验：症状、判据与命令，按主题分目录 |
 | `tools/` | 校验脚本 |
