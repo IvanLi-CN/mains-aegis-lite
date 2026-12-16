@@ -22,8 +22,10 @@ use esp_backtrace as _;
 use esp_hal::clock::CpuClock;
 use esp_hal::delay::Delay;
 use esp_hal::efuse;
-use esp_hal::gpio::{AnyPin, Input, InputConfig, Pull};
+use esp_hal::gpio::{AnyPin, Input, InputConfig, Level, Output, OutputConfig, Pull};
+use esp_hal::i2c::master::{Config as I2cConfig, I2c, SoftwareTimeout};
 use esp_hal::main;
+use esp_hal::time::{Duration, Rate};
 use esp_println::{print, println};
 
 /// 换过上下拉后的建立时间。网络只有几十 pF、内部电阻 45kΩ,1ms 已远超 RC 时间。
@@ -31,6 +33,14 @@ const SETTLE_MILLIS: u32 = 1;
 
 /// 全量报告的重复周期。返工后不必重新烧写,看下一轮就够。
 const REPORT_PERIOD_MILLIS: u32 = 5_000;
+
+/// 触摸复位释放后的等待时间。手册 `Tron` 为复位后重初始化 100ms 下限,取 300ms
+/// 以覆盖模组侧 RC 与器件个体差异。
+const TOUCH_SETTLE_MILLIS: u32 = 300;
+
+/// 触摸复位低脉冲宽度。手册 `Trst` 只有 0.1ms 下限,这里取 40ms:模组侧的
+/// 强上拉可能带 RC,短脉冲在触点上未必成形。
+const TOUCH_RESET_LOW_MILLIS: u32 = 40;
 
 /// 网络上那只外部电阻的方向与阻值。阻值只用于日志,判据只看方向。
 #[derive(Clone, Copy)]
@@ -292,6 +302,7 @@ fn main() -> ! {
     );
 
     report(&delay, 1, true);
+    touch_check(&delay);
 
     let mut round = 1_u32;
     loop {
@@ -369,4 +380,50 @@ fn report(delay: &Delay, round: u32, verbose: bool) {
             );
         }
     }
+}
+
+/// 触摸链路自检:走 16P 的 `TP_RESET`(13)、`CTP_IRQ`(12)与 `I2C2`(10/11)。
+///
+/// 这是本文件唯一会驱动引脚的一段:探针段只读,而这一段必须发复位脉冲并主动
+/// 发起 I2C 传输。顺序按手册:`Trst` ≥ 0.1ms 的复位脉冲,释放后等 ≥ `Tron` 100ms。
+/// 随后把 `I2C2` 全地址段扫一遍:有应答说明地址或型号与 CST816D 不同;全空则
+/// 指向模组侧控制器或其供电,而不是主控配置。
+fn touch_check(delay: &Delay) {
+    let mut rst = Output::new(
+        unsafe { AnyPin::steal(16) },
+        Level::Low,
+        OutputConfig::default(),
+    );
+    delay.delay_millis(TOUCH_RESET_LOW_MILLIS);
+    rst.set_high();
+    delay.delay_millis(TOUCH_SETTLE_MILLIS);
+    drop(rst);
+
+    let irq = Input::new(
+        unsafe { AnyPin::steal(17) },
+        InputConfig::default().with_pull(Pull::Up),
+    );
+    println!("touch: irq idle={}", level_text(irq.is_high()));
+    drop(irq);
+
+    let mut bus = I2c::new(
+        unsafe { esp_hal::peripherals::I2C0::steal() },
+        I2cConfig::default()
+            .with_frequency(Rate::from_khz(100))
+            .with_software_timeout(SoftwareTimeout::PerByte(Duration::from_millis(1))),
+    )
+    .expect("I2C0 configuration is static and valid")
+    .with_sda(unsafe { AnyPin::steal(8) })
+    .with_scl(unsafe { AnyPin::steal(9) });
+
+    print!("touch: i2c2 acks:");
+    let mut found = 0_u32;
+    for address in 0x08..=0x77_u8 {
+        let mut byte = [0_u8; 1];
+        if bus.read(address, &mut byte).is_ok() {
+            print!(" 0x{:02x}", address);
+            found += 1;
+        }
+    }
+    println!(" ({} device(s))", found);
 }

@@ -59,8 +59,15 @@ const BACKLIGHT_LOW_TICKS: u32 = 5_000;
 /// 找屏阶段背光的高电平持续节拍。
 const BACKLIGHT_HIGH_TICKS: u32 = 1_000;
 
-/// 触摸复位释放后的等待时间,让控制器完成自检。
-const TOUCH_BOOT_MILLIS: u32 = 50;
+/// 触摸复位脉冲宽度。手册 `Trst` 典型 0.1ms,取 1ms 留余量。
+const TOUCH_RESET_HOLD_MILLIS: u32 = 1;
+
+/// 复位释放到触摸控制器可应答的时间。手册 `Tron` 为复位后重初始化 100ms 下限。
+const TOUCH_BOOT_MILLIS: u32 = 150;
+
+/// 首次探测的额外重试次数与间隔。`Tron` 只是下限,单次 NACK 不等于器件不在。
+const TOUCH_PROBE_ATTEMPTS: u32 = 4;
+const TOUCH_RETRY_MILLIS: u32 = 100;
 
 /// 两条 I²C 总线共用的配置:100kHz + 按字节的软件超时。
 ///
@@ -145,6 +152,7 @@ fn main() -> ! {
         InputConfig::default().with_pull(Pull::Up),
     );
 
+    delay.delay_millis(TOUCH_RESET_HOLD_MILLIS);
     touch_reset.set_high();
     delay.delay_millis(TOUCH_BOOT_MILLIS);
 
@@ -153,20 +161,31 @@ fn main() -> ! {
         .with_sda(peripherals.GPIO8)
         .with_scl(peripherals.GPIO9);
 
-    let mut touch = touch::Touch::new(i2c2, touch_irq, display::panel_size());
-
+    let mut candidate = touch::Touch::new(i2c2, touch_irq, display::panel_size());
     // 控制器不在場时不保留句柄:主循环因此既不会读这条总线,也不会把缺失当成
     // 「一直没触摸」。模组要接上必须重新上电,本阶段不做热插拔重探。
-    let mut touch = match touch.probe() {
-        Ok(()) => Some(touch),
-        Err(_) => {
-            println!(
-                "touch: no CST816D at 0x{:02x}; touch input disabled until reset",
-                pinmap::TOUCH_ADDRESS
-            );
-            None
+    //
+    // 单次 NACK 不等于器件不在:手册 `Tron` 是复位后重初始化 100ms 的下限,实际
+    // 可能更久,所以按固定间隔重试,并在日志里记下第几次应答。
+    let mut touch = None;
+    for attempt in 1..=TOUCH_PROBE_ATTEMPTS {
+        match candidate.probe() {
+            Ok(()) => {
+                println!("touch: CST816D answered on attempt {}", attempt);
+                touch = Some(candidate);
+                break;
+            }
+            Err(_) if attempt < TOUCH_PROBE_ATTEMPTS => {
+                delay.delay_millis(TOUCH_RETRY_MILLIS);
+            }
+            Err(_) => {
+                println!(
+                    "touch: no CST816D at 0x{:02x} after {} probes; touch input disabled until reset",
+                    pinmap::TOUCH_ADDRESS, TOUCH_PROBE_ATTEMPTS
+                );
+            }
         }
-    };
+    }
 
     // 6. `I2C1`:EEPROM 与电源板的在場判定。板不在場时探测失败即判缺失。
     //
