@@ -389,6 +389,81 @@ fn report(delay: &Delay, round: u32, verbose: bool) {
 /// 随后把 `I2C2` 全地址段扫一遍:有应答说明地址或型号与 CST816D 不同;全空则
 /// 指向模组侧控制器或其供电,而不是主控配置。
 fn touch_check(delay: &Delay) {
+    // 两种接法都要试:交换 SDA/SCL 在电学上仍是合法总线,只有从机应答能分辨。
+    // 之前那次交换测试跑在 50ms 的旧时序下,结论作废,这里按手册时序重测。
+    for (sda, scl) in [(8_u8, 9_u8), (9, 8)] {
+        reset_touch(delay);
+
+        // 空闲电平:两条线都该被外部 4.7kΩ 拉到高。任一为低既可能是接反,也可能是
+        // 从机把线按住不放。
+        let sda_idle = Input::new(
+            unsafe { AnyPin::steal(sda) },
+            InputConfig::default().with_pull(Pull::Up),
+        );
+        let scl_idle = Input::new(
+            unsafe { AnyPin::steal(scl) },
+            InputConfig::default().with_pull(Pull::Up),
+        );
+        delay.delay_millis(1);
+        let (sda_high, scl_high) = (sda_idle.is_high(), scl_idle.is_high());
+        drop(sda_idle);
+        drop(scl_idle);
+
+        let irq = Input::new(
+            unsafe { AnyPin::steal(17) },
+            InputConfig::default().with_pull(Pull::Up),
+        );
+        let irq_high = irq.is_high();
+        drop(irq);
+
+        let mut bus = touch_bus(sda, scl);
+        print!(
+            "touch: sda=gpio{} scl=gpio{} idle sda={} scl={} irq={} acks:",
+            sda,
+            scl,
+            level_text(sda_high),
+            level_text(scl_high),
+            level_text(irq_high)
+        );
+
+        // 三种探测方式:写一个字节、读一个字节、按 CST816 的芯片 ID 寄存器读。
+        // 不同从机对「地址后立刻 STOP」的容忍度不同,一种不应答不代表总线是空的。
+        let mut found = 0_u32;
+        for address in 0x08..=0x77_u8 {
+            let wrote = bus.write(address, &[0x00]).is_ok();
+            let mut byte = [0_u8; 1];
+            let read = bus.read(address, &mut byte).is_ok();
+            if wrote || read {
+                print!(
+                    " 0x{:02x}({}{})",
+                    address,
+                    if wrote { "w" } else { "" },
+                    if read { "r" } else { "" }
+                );
+                found += 1;
+            }
+        }
+        println!(" ({} device(s))", found);
+        drop(bus);
+
+        // 期望的控制器若在,0xA7 会返回非 0 的芯片 ID;单独试一次,把「地址应答
+        // 但型号不同」与「地址就不应答」分开。
+        reset_touch(delay);
+        let mut bus = touch_bus(sda, scl);
+        let mut id = [0_u8; 1];
+        match bus.write_read(0x15, &[0xA7], &mut id) {
+            Ok(()) => println!(
+                "touch: sda=gpio{} scl=gpio{} chip id 0x{:02x}",
+                sda, scl, id[0]
+            ),
+            Err(_) => println!("touch: sda=gpio{} scl=gpio{} chip id read failed", sda, scl),
+        }
+        drop(bus);
+    }
+}
+
+/// 手册时序的复位脉冲:低 40ms、释放后等 300ms。
+fn reset_touch(delay: &Delay) {
     let mut rst = Output::new(
         unsafe { AnyPin::steal(16) },
         Level::Low,
@@ -397,33 +472,17 @@ fn touch_check(delay: &Delay) {
     delay.delay_millis(TOUCH_RESET_LOW_MILLIS);
     rst.set_high();
     delay.delay_millis(TOUCH_SETTLE_MILLIS);
-    drop(rst);
+}
 
-    let irq = Input::new(
-        unsafe { AnyPin::steal(17) },
-        InputConfig::default().with_pull(Pull::Up),
-    );
-    println!("touch: irq idle={}", level_text(irq.is_high()));
-    drop(irq);
-
-    let mut bus = I2c::new(
+/// 按给定引脚开后 `I2C2`。
+fn touch_bus(sda: u8, scl: u8) -> I2c<'static, esp_hal::Blocking> {
+    I2c::new(
         unsafe { esp_hal::peripherals::I2C0::steal() },
         I2cConfig::default()
             .with_frequency(Rate::from_khz(100))
             .with_software_timeout(SoftwareTimeout::PerByte(Duration::from_millis(1))),
     )
     .expect("I2C0 configuration is static and valid")
-    .with_sda(unsafe { AnyPin::steal(8) })
-    .with_scl(unsafe { AnyPin::steal(9) });
-
-    print!("touch: i2c2 acks:");
-    let mut found = 0_u32;
-    for address in 0x08..=0x77_u8 {
-        let mut byte = [0_u8; 1];
-        if bus.read(address, &mut byte).is_ok() {
-            print!(" 0x{:02x}", address);
-            found += 1;
-        }
-    }
-    println!(" ({} device(s))", found);
+    .with_sda(unsafe { AnyPin::steal(sda) })
+    .with_scl(unsafe { AnyPin::steal(scl) })
 }
