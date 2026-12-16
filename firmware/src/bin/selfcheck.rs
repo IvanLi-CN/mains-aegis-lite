@@ -22,7 +22,7 @@ use esp_backtrace as _;
 use esp_hal::clock::CpuClock;
 use esp_hal::delay::Delay;
 use esp_hal::efuse;
-use esp_hal::gpio::{AnyPin, Input, InputConfig, Level, Output, OutputConfig, Pull};
+use esp_hal::gpio::{AnyPin, DriveStrength, Input, InputConfig, Level, Output, OutputConfig, Pull};
 use esp_hal::i2c::master::{Config as I2cConfig, I2c, SoftwareTimeout};
 use esp_hal::main;
 use esp_hal::time::{Duration, Rate};
@@ -38,9 +38,9 @@ const REPORT_PERIOD_MILLIS: u32 = 5_000;
 /// 以覆盖模组侧 RC 与器件个体差异。
 const TOUCH_SETTLE_MILLIS: u32 = 300;
 
-/// 触摸复位低脉冲宽度。手册 `Trst` 只有 0.1ms 下限,这里取 40ms:模组侧的
+/// 触摸复位低脉冲宽度。手册 `Trst` 只有 0.1ms 下限,这里取 20ms:模组侧的
 /// 强上拉可能带 RC,短脉冲在触点上未必成形。
-const TOUCH_RESET_LOW_MILLIS: u32 = 40;
+const TOUCH_RESET_LOW_MILLIS: u32 = 20;
 
 /// 网络上那只外部电阻的方向与阻值。阻值只用于日志,判据只看方向。
 #[derive(Clone, Copy)]
@@ -389,13 +389,18 @@ fn report(delay: &Delay, round: u32, verbose: bool) {
 /// 随后把 `I2C2` 全地址段扫一遍:有应答说明地址或型号与 CST816D 不同;全空则
 /// 指向模组侧控制器或其供电,而不是主控配置。
 fn touch_check(delay: &Delay) {
-    // 两种接法都要试:交换 SDA/SCL 在电学上仍是合法总线,只有从机应答能分辨。
-    // 之前那次交换测试跑在 50ms 的旧时序下,结论作废,这里按手册时序重测。
-    for (sda, scl) in [(8_u8, 9_u8), (9, 8)] {
-        reset_touch(delay);
+    // 先被动看两条模组侧线:不加内部上下拉、不驱动,只统计低电平样本与跳变。
+    // 静电线只有一种电平;被驱动的输出会出现周期性窄脉冲。
+    observe_pulses(delay, 16, "contact13", 400_000);
+    observe_pulses(delay, 17, "contact12", 400_000);
 
-        // 空闲电平:两条线都该被外部 4.7kΩ 拉到高。任一为低既可能是接反,也可能是
-        // 从机把线按住不放。
+    // 复位按网表定义打在触点 13。曾怀疑复位其实落在触点 12,于是把 16、17 与两者
+    // 同时都试过一遍:两种接法 × 三种组合全部无 ACK,该假设不成立。会去驱动未知
+    // 线路的组合因此不再保留,只留定义明确的那一条。
+    pulse_low(delay, 16);
+    delay.delay_millis(TOUCH_SETTLE_MILLIS);
+
+    for (sda, scl) in [(8_u8, 9_u8), (9, 8)] {
         let sda_idle = Input::new(
             unsafe { AnyPin::steal(sda) },
             InputConfig::default().with_pull(Pull::Up),
@@ -409,69 +414,90 @@ fn touch_check(delay: &Delay) {
         drop(sda_idle);
         drop(scl_idle);
 
-        let irq = Input::new(
-            unsafe { AnyPin::steal(17) },
-            InputConfig::default().with_pull(Pull::Up),
-        );
-        let irq_high = irq.is_high();
-        drop(irq);
-
-        let mut bus = touch_bus(sda, scl);
-        print!(
-            "touch: sda=gpio{} scl=gpio{} idle sda={} scl={} irq={} acks:",
-            sda,
-            scl,
-            level_text(sda_high),
-            level_text(scl_high),
-            level_text(irq_high)
-        );
-
-        // 三种探测方式:写一个字节、读一个字节、按 CST816 的芯片 ID 寄存器读。
-        // 不同从机对「地址后立刻 STOP」的容忍度不同,一种不应答不代表总线是空的。
-        let mut found = 0_u32;
-        for address in 0x08..=0x77_u8 {
-            let wrote = bus.write(address, &[0x00]).is_ok();
-            let mut byte = [0_u8; 1];
-            let read = bus.read(address, &mut byte).is_ok();
-            if wrote || read {
-                print!(
-                    " 0x{:02x}({}{})",
-                    address,
-                    if wrote { "w" } else { "" },
-                    if read { "r" } else { "" }
-                );
-                found += 1;
+        match scan_bus(sda, scl) {
+            Some(address) => {
+                let mut bus = touch_bus(sda, scl);
+                let mut id = [0_u8; 1];
+                match bus.write_read(0x15, &[0xA7], &mut id) {
+                    Ok(()) => println!(
+                        "touch: sda=gpio{} scl=gpio{} idle sda={} scl={} => ack 0x{:02x} chip id 0x{:02x}",
+                        sda,
+                        scl,
+                        level_text(sda_high),
+                        level_text(scl_high),
+                        address,
+                        id[0]
+                    ),
+                    Err(_) => println!(
+                        "touch: sda=gpio{} scl=gpio{} idle sda={} scl={} => ack 0x{:02x}, chip id read failed",
+                        sda,
+                        scl,
+                        level_text(sda_high),
+                        level_text(scl_high),
+                        address
+                    ),
+                }
             }
-        }
-        println!(" ({} device(s))", found);
-        drop(bus);
-
-        // 期望的控制器若在,0xA7 会返回非 0 的芯片 ID;单独试一次,把「地址应答
-        // 但型号不同」与「地址就不应答」分开。
-        reset_touch(delay);
-        let mut bus = touch_bus(sda, scl);
-        let mut id = [0_u8; 1];
-        match bus.write_read(0x15, &[0xA7], &mut id) {
-            Ok(()) => println!(
-                "touch: sda=gpio{} scl=gpio{} chip id 0x{:02x}",
-                sda, scl, id[0]
+            None => println!(
+                "touch: sda=gpio{} scl=gpio{} idle sda={} scl={} => no ack",
+                sda,
+                scl,
+                level_text(sda_high),
+                level_text(scl_high)
             ),
-            Err(_) => println!("touch: sda=gpio{} scl=gpio{} chip id read failed", sda, scl),
         }
-        drop(bus);
     }
 }
 
-/// 手册时序的复位脉冲:低 40ms、释放后等 300ms。
-fn reset_touch(delay: &Delay) {
-    let mut rst = Output::new(
-        unsafe { AnyPin::steal(16) },
+/// 被动观察:不加内部上下拉、不驱动,连续采样一段时间,记录低电平样本数与跳变数。
+///
+/// 用途是把「静态上拉」与「被驱动的输出」分开:静电线只有一种电平,被驱动的线
+/// 会出现周期性的窄脉冲(屏的 `TE` 就是 60Hz 一个、宽度约一行的脉冲)。
+fn observe_pulses(delay: &Delay, gpio: u8, label: &str, samples: u32) -> u32 {
+    let pin = Input::new(unsafe { AnyPin::steal(gpio) }, InputConfig::default());
+    delay.delay_millis(1);
+    let mut lows = 0_u32;
+    let mut edges = 0_u32;
+    let mut last = pin.is_high();
+    for _ in 0..samples {
+        let now = pin.is_high();
+        if !now {
+            lows += 1;
+        }
+        if now != last {
+            edges += 1;
+            last = now;
+        }
+    }
+    println!(
+        "touch: {} gpio{} passive {} samples lows={} edges={}",
+        label, gpio, samples, lows, edges
+    );
+    drop(pin);
+    lows
+}
+
+/// 把给定引脚拉低 20ms 再释放。手册 `Trst` 只要 0.1ms,20ms 覆盖模组侧 RC。
+fn pulse_low(delay: &Delay, gpio: u8) {
+    let mut out = Output::new(
+        unsafe { AnyPin::steal(gpio) },
         Level::Low,
-        OutputConfig::default(),
+        OutputConfig::default().with_drive_strength(DriveStrength::_5mA),
     );
     delay.delay_millis(TOUCH_RESET_LOW_MILLIS);
-    rst.set_high();
-    delay.delay_millis(TOUCH_SETTLE_MILLIS);
+    out.set_high();
+}
+
+/// 全地址段扫描:写一字节与读一字节各试一次,返回第一个应答地址。
+fn scan_bus(sda: u8, scl: u8) -> Option<u8> {
+    let mut bus = touch_bus(sda, scl);
+    for address in 0x08..=0x77_u8 {
+        let mut byte = [0_u8; 1];
+        if bus.write(address, &[0x00]).is_ok() || bus.read(address, &mut byte).is_ok() {
+            return Some(address);
+        }
+    }
+    None
 }
 
 /// 按给定引脚开后 `I2C2`。
