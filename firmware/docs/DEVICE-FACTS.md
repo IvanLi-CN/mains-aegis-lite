@@ -2,7 +2,7 @@
 
 本文件只记录**前面板固件实现所依赖的器件事实**：型号、地址、格式、出处，以及缺口。硬件连接见 `../../hardware/netlist/DESIGN-panel.md`。
 
-每条事实都必须能追溯到三类出处之一：**导入网表**、**`docs/datasheets/` 内的数据手册**、或**固件源码**。没有出处的条目一律列进缺口，不作为实现依据。
+每条事实都必须能追溯到以下出处之一：**导入网表**、**`docs/datasheets/` 内的数据手册**、**固件源码**，或**器件厂商的官方技术手册/官方答复（附 URL）**。没有出处的条目一律列进缺口，不作为实现依据。
 
 全文以**器件型号**与**网络名**作标识。
 
@@ -81,6 +81,14 @@
 | 复位 | `CHIP_EN` 经 `TS-KG89U-AT25F` 到 `GND` | `DESIGN-panel.md` §六 |
 | 启动 | `BOOT0` 经 `TS-KG89U-AT25F` 到 `GND`；按住上电进下载模式由 ROM 处理 | `DESIGN-panel.md` §六 |
 | 五向开关 | 不贴：与扬声器二选一，本版选扬声器。`GPIO42`-`GPIO45` 属未使用引脚，保持复位缺省状态 | `DESIGN-panel.md` §六、`PANEL-STANDALONE.md` §七 |
+
+### 1.8 电池保护板计量
+
+| 项 | 值 | 出处 |
+|---|---|---|
+| 型号 | `BQ40Z50RSMR-R2` | `hardware/netlist/bms.enet` |
+| 7 位从地址 | `0x0B`（手册 `Device SMBus Address` 默认 `0x16` 是含读写位的 8 位写法：`0x16` 写、`0x17` 读） | TI E2E 官方答复引用 TRM：<https://e2e.ti.com/support/power-management-group/power-management/f/power-management-forum/945296/bq40z50-smbus-address>；8 位/7 位换算见 <https://e2e.ti.com/support/power-management-group/power-management/f/power-management-forum/337963/i2c-smbus-commands-for-bq40z50/1254269> |
+| 探测方式 | 从地址 ACK 判在場；地址 NACK 判“不在”；其余 I²C 错误只计总线故障，不改写状态 | `firmware/src/presence.rs` |
 
 ---
 

@@ -247,13 +247,16 @@ fn main() -> ! {
         Ok(()) => println!("eeprom 0x50: head {:02x?}", eeprom_head),
         Err(error) => println!("eeprom 0x50: read failed: {:?}", error),
     }
-    let power_board = presence::probe(&mut i2c1, pinmap::INA226_ADDRESS, 0x00);
+    // 两块外板经 I²C1 探测:缓存状态,按周期重探(见 presence.rs)。
+    let mut boards =
+        presence::Tracker::new(&mut i2c1, pinmap::INA226_ADDRESS, presence::BMS_ADDRESS);
 
     // 7. 其余只读输入:两条 FFC 链路与输出口状态。方向固定为输入,不驱动。
     let _chrg_ok = Input::new(peripherals.GPIO18, InputConfig::default());
     let _i2c1_int = Input::new(peripherals.GPIO33, InputConfig::default());
     let _bms_int = Input::new(peripherals.GPIO34, InputConfig::default());
-    let _usb2_pg = Input::new(peripherals.GPIO41, InputConfig::default());
+    // 输出口 `HUSB305` 的 `STAT` 是开漏输出,排阻上拉在本板;只读不驱动。
+    let usb2_stat = Input::new(peripherals.GPIO41, InputConfig::default());
 
     // 8. 风扇与测速。
     let mut tach = fan::Tach::new(Input::new(
@@ -274,8 +277,8 @@ fn main() -> ! {
     );
     println!(
         "panel: power_board={} bms={}",
-        presence_name(power_board),
-        presence_name(presence::BMS)
+        presence_name(boards.power()),
+        presence_name(boards.bms())
     );
 
     // 9. 音频自检音有限段播完即停;背光常亮,整屏颜色由点击切换。
@@ -317,6 +320,8 @@ fn main() -> ! {
     let mut ticks: u32 = 0;
     let mut tach_total: u32 = 0;
     let mut die_celsius: f32 = 0.0;
+    let mut usb2_stat_high = usb2_stat.is_high();
+    println!("usb2: stat={}", level_text(usb2_stat_high));
 
     loop {
         delay.delay_millis(TICK_MILLIS);
@@ -343,18 +348,57 @@ fn main() -> ! {
             }
         }
 
+        // 外板在場:到点重探,状态翻转才打印。
+        if let Some((power, bms)) = boards.tick(&mut i2c1, ticks.wrapping_mul(TICK_MILLIS)) {
+            println!(
+                "panel: power_board={} bms={}",
+                presence_name(power),
+                presence_name(bms)
+            );
+        }
+
+        // `HUSB305` 的 `STAT` 只在变化时打印;1s 汇总里也带一份。
         if ticks % TACH_REPORT_TICKS == 0 {
             let pulses = tach.take_pulses();
             tach_total = tach_total.wrapping_add(pulses);
+            let stat_high = usb2_stat.is_high();
             println!(
-                "fan: tach_edges={} total={} enabled={} die_c={:.1} calibrated={}",
+                "fan: tach_edges={} total={} enabled={} die_c={:.1} calibrated={} usb2_stat={}",
                 pulses,
                 tach_total,
                 fan_policy.enabled(),
                 die_celsius,
-                thermal.is_calibrated()
+                thermal.is_calibrated(),
+                level_text(stat_high)
+            );
+            if stat_high != usb2_stat_high {
+                println!(
+                    "usb2: stat {} -> {}",
+                    level_text(usb2_stat_high),
+                    level_text(stat_high)
+                );
+                usb2_stat_high = stat_high;
+            }
+        }
+
+        // 每分钟一份在場探测计数,证明重探在跑而不是只在启动时探过一次。
+        if ticks % 60_000 == 0 {
+            println!(
+                "boards: power_board={} bms={} probes={} errors={}",
+                presence_name(boards.power()),
+                presence_name(boards.bms()),
+                boards.probes(),
+                boards.errors()
             );
         }
+    }
+}
+
+fn level_text(high: bool) -> &'static str {
+    if high {
+        "high"
+    } else {
+        "low"
     }
 }
 
@@ -362,6 +406,5 @@ fn presence_name(presence: Presence) -> &'static str {
     match presence {
         Presence::Present => "present",
         Presence::Absent => "absent",
-        Presence::Unknown => "unknown",
     }
 }
