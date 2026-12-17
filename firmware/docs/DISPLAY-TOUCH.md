@@ -9,7 +9,7 @@
 | 芯片 | 角色 | 驱动来源 | 版本 |
 |---|---|---|---|
 | `GC9307` | 显示控制器 | crate `gc9307-async`，`default-features = false` | `0.1.1`（`checksum d24356d377f936fa70378f3d0c98a0e700633f13a5be8fc1e204aa80ac40c76b`） |
-| `CST816D` | 电容触摸 | crate `cst816d`，默认同步构建；`async`、`defmt` 为可选特性 | `0.1.2`（`checksum e550967104d00530b4ff11b3bb7b315a111843fcbfff184d3bc19e396672d732`，`MIT OR Apache-2.0`，MSRV 1.85；`0.1.0`/`0.1.1` 已 yank） |
+| `CST816D` | 电容触摸 | crate `cst816d`，启用 `async` 特性，驱动为 `I2c<'_, Async>` | `0.1.2`（`checksum e550967104d00530b4ff11b3bb7b315a111843fcbfff184d3bc19e396672d732`，`MIT OR Apache-2.0`，MSRV 1.85；`0.1.0`/`0.1.1` 已 yank） |
 
 两者都基于 `esp-hal` 1.3.0（配 `esp-bootloader-esp-idf` 0.7.0、`esp-println` 0.19.0、`esp-backtrace` 0.21.0）与 `embedded-graphics-core` 0.4.1；工具链 `esp` channel，目标 `xtensa-esp32s3-none-elf`。
 
@@ -34,7 +34,7 @@
 
 - `CS` 与 `RES` 在上电各有约 60µs 低电平毛刺，初始化必须在其后。
 - `RES` 排阻为下拉，复位期间保持低，属正常复位状态。
-- SPI 速率：上位项目提供 20MHz 与 40MHz 两档特性开关（`display-spi-20mhz`、`display-spi-40mhz`），默认不开启高速档。
+- SPI 速率：固定 20MHz（`firmware/src/display.rs` 的 `SPI_FREQUENCY_MHZ`）；40MHz 未启用。
 
 ### 2.3 驱动使用
 
@@ -62,7 +62,7 @@
 | 项 | 值 |
 |---|---|
 | 7 位地址 | `cst816d::ADDRESS` = `0x15`；`Config::new()` 即该值，`with_address` 可改 |
-| SCL 范围 | `MIN_I2C_HZ` 10kHz 至 `MAX_I2C_HZ` 400kHz（手册 §7.6b） |
+| SCL 范围 | `MIN_I2C_HZ` 10kHz 至 `MAX_I2C_HZ` 400kHz（手册 §7.6 b) I2C Speed） |
 | 报文 | `read_touch()` 读 `0x01..=0x06` 六字节：手势、手指数、X/Y 高低字节 |
 | 探测 | `probe()` 读手指数寄存器；NACK 表示器件不存在、仍在复位或总线卡死 |
 | 读取时机 | `GPIO17::wait_for_falling_edge()` 等 `CTP_IRQ` 下降沿，事件到达后才 `read_touch().await`；`TouchState::poll(true)` 保证同一窗口只读一次 |
@@ -71,12 +71,12 @@
 
 事件必须由硬件锁存而不是电平轮询：中断低脉冲只有 1ms（`0xED=0x01`），1ms 节奏的轮询只能抓到约一半事件，表现就是「要按几次才灵」。`wait_for_*` 的完成条件由 GPIO 中断处理程序写入原子位，即使 waker 是空的也不会丢边沿。
 
-整屏换色（`display.fill`，约 55ms）不在触摸任务里做：填充期间 IRQ 监听仍然开着，抬手边沿不会因为慢动作丢失；任务只登记要换的颜色，由主循环执行填充。只按 IRQ 电平判“有触摸”会在该线卡低时产生幽灵按键，`TouchState` 用接触边沿规避。
+整屏换色（`display.fill`，约 55ms）不在触摸任务里做：填充期间 IRQ 监听仍然开着，抬手边沿不会因为慢动作丢失；任务只登记要换的颜色，由 `display_task` 执行填充。只按 IRQ 电平判“有触摸”会在该线卡低时产生幽灵按键，`TouchState` 用接触边沿规避。
 
 ### 3.3 约束
 
 - `TP_RESET` 上电约 60µs 低电平毛刺，初始化在其后。
-- 触摸任务由主循环每 1ms 推一次（空 waker），事件靠 GPIO 中断锁存推进；不引入 `esp-hal-embassy`，风扇、测速与音频照常跑。
+- `touch_task` 跑在 `esp-rtos` + `embassy-executor` 上：`wait_for_falling_edge()` 挂起任务，边沿由 GPIO 中断处理程序锁存，事件到达后再异步读；`display_task`、`audio_task` 等各自独立调度。
 - 方向映射由 `logic::map_touch` 按面板 `Orientation` 完成；具体用哪个方向须实物标定。
 - 排阻为下拉，复位期间 `TP_RESET` 保持低。
 - `map_touch` 返回 `None` 表示该点不落在任何一个允许的坐标次序内，覆盖噪声、越界坐标与总线上遗留的抬手报文；调用方按无效输入丢弃，不要自行夹取。
@@ -97,11 +97,9 @@ crate 不拥有任何引脚，也不含复位时序。`0.1.2` 已删除按 `TCA6
 
 第 5 步放在最后，避免白屏或花屏被用户看到。找屏阶段整屏填白，屏是否点亮与数据是否到达因此一眼可分；产品化时再改回黑底。
 
-找屏阶段的背光也不是常亮，而是 5 秒低、1 秒高的循环（`BACKLIGHT_LOW_TICKS`/`BACKLIGHT_HIGH_TICKS`）：模组、开关管、16P 第 2 触点任一段通，屏都会跟着一亮一灭，全黑即说明这一段没电。低电平拉到 5 秒是为了配合万用表——50% 占空比的方波在直流档只读成约 1.6V，既不像低也不像高。定性后改回「屏就绪即常亮」。
-
 固件能观测到的只到封装内部：焊盘的输入缓冲可以回读，封装之外那条网络它看不到。所以「引脚到底有没有被拉低」不能由固件自证，只能由电气关系判定，见 §五。
 
-整屏画面与背光同相翻转（白 ↔ 红）。背光完全不亮时借着外部光源仍能看出画面在动，于是「屏没数据」与「背光没电」可以分开判定。
+背光只由 `display_ready` 门控：屏初始化成功才拉低 `GPIO13` 并保持常亮，初始化失败保持关断。
 
 ---
 
@@ -111,8 +109,8 @@ crate 不拥有任何引脚，也不含复位时序。`0.1.2` 已删除按 `TCA6
 |---|---|
 | 屏模组的分辨率与像素格式 | 以 `gc9307-async` 与模组规格为准，实现时读取，不在此硬编码 |
 | `CST816D` 的面板 `Orientation` 取值与镜像 | 需在实物上标定，结果记入 EEPROM 或固件常量 |
-| `I2C2` 实际速率 | 器件允许 10k–400kHz；取 100kHz 还是 400kHz 随屏与走线实测决定 |
-| 模组缺失时的运行时表现 | 已定：上电探针 NACK 即判缺失，主循环不访问 `I2C2`；不做热插拔重探 |
+| `I2C2` 实际速率 | 已定：`main` 的 `i2c_config()` 固定 100kHz |
+| 模组缺失时的运行时表现 | 已定：上电探针 NACK 即判缺失，固件不访问 `I2C2`；不做热插拔重探。模式寄存器写入失败时不启用触摸任务 |
 | 无源上下拉的通断 | 2026-12-16 用自检固件（`docs/solutions/bring-up/gpio-net-selfcheck.md`）逐条实测。两颗 4.7kΩ 排阻 8/8 通，`FAN_EN`/`FAN_TACH`/`BLK` 那只 10kΩ 排阻 3/3 通；`USB2_PG`、`CS`、`RES`、`TP_RESET` 那只 3/4，其中 `USB2_PG` 被 `HUSB305` 的 `STAT` 开漏按低，不算无源故障。`BTN_UP`/`BTN_LEFT`/`BTN_RIGHT`/`BTN_DOWN` 那只 0/4，整颗未通。此版五向开关不贴，该排阻不影响现有功能 |
 | 触摸 ACK | 2026-12-17 实测：`0x15` 应答，芯片 ID `0xb6`，FW 版本 `0xA9=0x01`，主固件第 1 次探测即通过（`touch: CST816D answered on attempt 1`，`panel: display=true touch=true eeprom=true`）。`TP_RESET`=`GPIO16` 已用「拉低掉总线、释放恢复」验证；`CTP_IRQ`=`GPIO17` 拉低无此效果。两线间 9–10kΩ 是两条 4.7kΩ 上拉串联，不是短路。`RST` 低有效，工作期间必须**推挽保持高** |
 | 触摸报点 | 2026-12-17 实测：连续 46 次按下得到 46 次上报，颜色严格按 `PALETTE` 顺序循环，无重复触发、无漏检，`touch: read error` 为 0。此前「芯片不报点」的结论作废：两个真实缺陷都在固件——① 用 `CTP_IRQ` 电平轮询而非中断锁存，1ms 脉冲被 1ms 轮询漏掉约一半；② 按下/抬起用实时手指数叠加释放超时判定，长按时会重复触发。改成下降沿中断 + `TouchState` 接触边沿后消失 |

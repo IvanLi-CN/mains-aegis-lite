@@ -194,26 +194,32 @@ async fn main(spawner: Spawner) {
     // 可能更久,所以按固定间隔重试,并在日志里记下第几次应答。
     let mut touch = None;
     for attempt in 1..=TOUCH_PROBE_ATTEMPTS {
-        match candidate.probe().await {
+        if candidate.probe().await.is_err() {
+            if attempt < TOUCH_PROBE_ATTEMPTS {
+                delay.delay_millis(TOUCH_RETRY_MILLIS);
+            }
+            continue;
+        }
+        println!("touch: CST816D answered on attempt {}", attempt);
+        match candidate.configure().await {
             Ok(()) => {
-                println!("touch: CST816D answered on attempt {}", attempt);
-                match candidate.configure().await {
-                    Ok(()) => println!("touch: mode registers written"),
-                    Err(error) => println!("touch: mode register write failed: {:?}", error),
-                }
+                println!("touch: mode registers written");
                 touch = Some(candidate);
                 break;
             }
-            Err(_) if attempt < TOUCH_PROBE_ATTEMPTS => {
-                delay.delay_millis(TOUCH_RETRY_MILLIS);
-            }
-            Err(_) => {
-                println!(
-                    "touch: no CST816D at 0x{:02x} after {} probes; touch input disabled until reset",
-                    pinmap::TOUCH_ADDRESS, TOUCH_PROBE_ATTEMPTS
-                );
+            Err(error) => {
+                println!("touch: mode register write failed: {:?}", error);
+                if attempt < TOUCH_PROBE_ATTEMPTS {
+                    delay.delay_millis(TOUCH_RETRY_MILLIS);
+                }
             }
         }
+    }
+    if touch.is_none() {
+        println!(
+            "touch: no configured CST816D at 0x{:02x} after {} probes; touch input disabled until reset",
+            pinmap::TOUCH_ADDRESS, TOUCH_PROBE_ATTEMPTS
+        );
     }
 
     // 6. `I2C1`:EEPROM 与电源板的在場判定。板不在場时探测失败即判缺失。
@@ -270,8 +276,10 @@ async fn main(spawner: Spawner) {
         presence_name(boards.bms())
     );
 
-    // 9. 背光常亮,整屏颜色由点击切换。
-    backlight.set_low();
+    // 9. 屏初始化成功才点亮背光并保持常亮;初始化失败时背光保持关断。
+    if display_ready {
+        backlight.set_low();
+    }
 
     // 触摸任务:等 `CTP_IRQ` 下降沿(GPIO 中断锁存,不会漏边沿),再异步读报文。
     // 接触边沿由 crate 的 `TouchState` 判定,一次按下只切一次颜色。

@@ -24,7 +24,7 @@
 
 | 项 | 值 | 出处 |
 |---|---|---|
-| 驱动 IC | `GC9307` | 屏模组规格 + `docs/datasheets/GC9307/` |
+| 驱动 IC | `GC9307` | `docs/datasheets/GC9307/`；模组选型沿用旧项目（规格书未入库，见 §三） |
 | 接口 | SPI | `DESIGN-panel.md` §七 |
 | 引脚 | `DC`=`GPIO10`、`MOSI`=`GPIO11`、`SCLK`=`GPIO12`、`CS`=`GPIO15`、`RES`=`GPIO14` | `DESIGN-panel.md` §1.7 |
 | 背光 | `GPIO13` 低电平点亮 | `DESIGN-panel.md` §七 |
@@ -34,7 +34,7 @@
 
 | 项 | 值 | 出处 |
 |---|---|---|
-| 型号 | `CST816D` | 屏模组规格 + `docs/datasheets/CST816D/` |
+| 型号 | `CST816D` | `docs/datasheets/CST816D/`；模组选型沿用旧项目（规格书未入库，见 §三） |
 | 接口 | I²C2 | `DESIGN-panel.md` §七 |
 | 7 位地址 | `0x15` | `docs/datasheets/CST816D/CST816D.md`（地址表） |
 | 中断 | `CTP_IRQ`=`GPIO17`，4.7kΩ 上拉 | `DESIGN-panel.md` §七 |
@@ -80,7 +80,7 @@
 |---|---|---|
 | 复位 | `CHIP_EN` 经 `TS-KG89U-AT25F` 到 `GND` | `DESIGN-panel.md` §六 |
 | 启动 | `BOOT0` 经 `TS-KG89U-AT25F` 到 `GND`；按住上电进下载模式由 ROM 处理 | `DESIGN-panel.md` §六 |
-| 五向开关 | 不贴：与扬声器二选一，本版选扬声器。`GPIO42`-`GPIO45` 属未使用引脚，保持复位缺省状态 | `DESIGN-panel.md` §六、`PANEL-STANDALONE.md` §七 |
+| 五向开关 | 不贴：与扬声器二选一，本版选扬声器。`GPIO37`–`GPIO40`（封装第 42–45 脚，其中 `GPIO39`/`GPIO40` 为 `MTCK`/`MTDO`）属未使用引脚，保持复位缺省状态 | `DESIGN-panel.md` §六、`PANEL-STANDALONE.md` §七 |
 
 ### 1.8 电池保护板计量
 
@@ -109,6 +109,7 @@
 
 | 缺口 | 影响 | 处理 |
 |---|---|---|
+| 屏模组规格书（模组型号、驱动 IC、分辨率、背光参数） | 仓库内无厂商模组规格可溯源；当前沿用旧项目同款模组 | 待补入库；已确认的寄存器事实以 `docs/datasheets/GC9307/`、`docs/datasheets/CST816D/` 为准 |
 | EEPROM 键集与格式 | 无法持久化“当前输出模式”等配置 | 未定；本阶段固件只读，写入随“整机配置”功能一并定义 |
 | 8kHz 采样率 | 提示音只需 1kHz 基频，8kHz 采样足够，一段 1 秒的缓冲是 32KB；这是自检音的参数，不是产品音频指标 | 已定：`firmware/src/audio.rs` |
 | 面板侧温度来源 | 本板无独立温度传感器，只有 `ESP32-S3` 片内传感器 | 已实现：`firmware/src/thermal.rs`；量的是结温，仅作风扇粗略判据 |

@@ -238,24 +238,33 @@ fn classify(delay: &Delay, net: &Net) -> (bool, bool, Verdict) {
     let idle = sample(delay, net.gpio, Pull::None);
     match net.external {
         External::Up(value) => {
-            let pulled_down = sample(delay, net.gpio, Pull::Down);
-            let verdict = if pulled_down {
+            // `FAN_TACH` 这类开漏输出在转动时会拉低:多采几次,只要一次被内部下拉
+            // 拉高就说明外部上拉导通;不能拿单次采样把在转的扇子判成开路。
+            let mut conducted = false;
+            for _ in 0..20 {
+                if sample(delay, net.gpio, Pull::Down) {
+                    conducted = true;
+                    break;
+                }
+            }
+            let verdict = if conducted {
                 Verdict::Conducts
             } else if sample(delay, net.gpio, Pull::Up) {
                 Verdict::Open(value)
             } else {
                 Verdict::HeldLow
             };
-            (idle, pulled_down, verdict)
+            (idle, conducted, verdict)
         }
         External::Down(value) => {
             let pulled_up = sample(delay, net.gpio, Pull::Up);
-            let verdict = if idle {
-                Verdict::HeldHigh
-            } else if pulled_up {
-                Verdict::Open(value)
-            } else {
+            let verdict = if !pulled_up {
                 Verdict::Conducts
+            } else if sample(delay, net.gpio, Pull::Down) {
+                // 连内部下拉也压不低:网络上有比 45kΩ 更强的上拉(如模组自带),不是开路。
+                Verdict::HeldHigh
+            } else {
+                Verdict::Open(value)
             };
             (idle, !pulled_up, verdict)
         }

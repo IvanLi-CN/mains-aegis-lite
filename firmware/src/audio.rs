@@ -4,7 +4,8 @@
 //! `SEGMENT_LIMIT` 段 1kHz 正弦即按手册顺序停播(先关 `SD_MODE`,等 FIFO 播完,
 //! 再停时钟),之后任务结束。自检音只在上电时响一次,不常驻发声。
 //!
-//! DMA 传输走 `I2sTx<'d, Async>` 的 `write` + `wait_async`,等待期间不占 CPU。
+//! DMA 传输走 `I2sTx<'d, Async>` 的 `write` + `wait_for_done_async` + `stop`,
+//! 等待期间不占 CPU,且停时钟由本模块在 `SD_MODE` 拉低后显式执行。
 
 use embassy_time::{Duration as AsyncDuration, Timer};
 use esp_hal::dma::DmaTxBuf;
@@ -38,6 +39,9 @@ const SEGMENT_LIMIT: u32 = 2;
 /// 停时钟前留给 FIFO 的余量。手册要求 `SD_MODE` 先进入关断,时钟才能停。
 const CLOCK_RUNOUT_MILLIS: u32 = 2;
 
+/// 256kHz BCLK 档拉高 `SD_MODE` 后、启动时钟前的最小等待。
+const SD_MODE_STARTUP_MICROS: u64 = 10;
+
 pub struct Audio<'d> {
     tx: Option<I2sTx<'d, Async>>,
     buffer: Option<DmaTxBuf>,
@@ -55,8 +59,8 @@ impl<'d> Audio<'d> {
 
     /// 播放自检音,播满 `SEGMENT_LIMIT` 段后按手册顺序关断放大器。
     ///
-    /// 全程是异步等待:每段的 DMA 完成由 `wait_async` 挂起任务,风扇、测速与
-    /// 触摸任务照常运行。
+    /// 全程是异步等待:每段的 DMA 完成由 `wait_for_done_async` 挂起任务,
+    /// 风扇、测速与触摸任务照常运行。
     pub async fn play(mut self) {
         let mut tx = self.tx.take().expect("audio tx");
         let mut buffer = self.buffer.take().expect("audio buffer");
@@ -71,18 +75,25 @@ impl<'d> Audio<'d> {
 
         let mut played = 0_u32;
         while played < SEGMENT_LIMIT {
+            // 开播顺序按 MAX98357A 手册:本板 BCLK=256kHz(8kHz x 16bit x 2ch),
+            // 256kHz 档必须先拉高 `SD_MODE`、等至少 10µs 再启动时钟。
+            self.sd_mode.set_high();
+            Timer::after(AsyncDuration::from_micros(SD_MODE_STARTUP_MICROS)).await;
             match tx.write(buffer) {
-                Ok(transfer) => {
-                    // 时钟已由 `write` 启动,此刻才释放功放。
-                    self.sd_mode.set_high();
-                    let (result, tx_back, buffer_back) = transfer.wait_async().await;
+                Ok(mut transfer) => {
+                    // `wait_for_done_async` 只等 DMA 完成,不先停时钟。
+                    let result = transfer.wait_for_done_async().await;
+                    // 停播顺序:先关 `SD_MODE`,让时钟继续跑 2ms 把 FIFO 播完,再 `stop()`。
+                    self.sd_mode.set_low();
+                    Timer::after(AsyncDuration::from_millis(CLOCK_RUNOUT_MILLIS as u64)).await;
+                    let (tx_back, buffer_back) = transfer.stop();
                     tx = tx_back;
                     buffer = buffer_back;
-                    played += 1;
                     if let Err(error) = result {
                         println!("audio: transfer failed: {:?}", error);
                         break;
                     }
+                    played += 1;
                     if played % REPORT_SEGMENTS == 0 {
                         println!("audio: {} segment(s) played", played);
                     }
@@ -90,14 +101,12 @@ impl<'d> Audio<'d> {
                 Err((error, tx_back, _buffer_back)) => {
                     println!("audio: write failed: {:?}", error);
                     tx = tx_back;
+                    self.sd_mode.set_low();
                     break;
                 }
             }
         }
 
-        // 先关 `SD_MODE`,再让时钟跑完 FIFO,最后停时钟;顺序反了会留下直流偏置。
-        self.sd_mode.set_low();
-        Timer::after(AsyncDuration::from_millis(CLOCK_RUNOUT_MILLIS as u64)).await;
         drop(tx);
         println!("audio: {} segment(s) done, amplifier shut down", played);
     }
