@@ -5,7 +5,7 @@ edition = "2021"
 publish = false
 
 [dependencies]
-cst816d = "0.1.2"
+cst816d = { version = "0.1.2", features = ["async"] }
 embedded-graphics-core = "0.4.1"
 embedded-hal = "1.0.0"
 esp-bootloader-esp-idf = { version = "0.7.0", features = ["esp32s3"] }

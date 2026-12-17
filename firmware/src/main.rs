@@ -27,6 +27,11 @@ mod presence;
 mod thermal;
 mod touch;
 
+use core::cell::Cell;
+use core::future::{pending, Future};
+use core::pin::pin;
+use core::task::{Context, Poll, RawWaker, RawWakerVTable, Waker};
+
 use embedded_graphics_core::pixelcolor::Rgb565;
 use esp_backtrace as _;
 use esp_hal::clock::CpuClock;
@@ -52,12 +57,14 @@ const FAN_TICKS: u32 = 100;
 /// 测速上报周期。
 const TACH_REPORT_TICKS: u32 = 1_000;
 
-/// 找屏阶段背光的低电平持续节拍。50% 占空比在万用表上读成约 1.6V,既不像低也不像高;
-/// 拉长低电平,表笔落在哪个节点,读数就明确停在 0V 或 3.3V。
-const BACKLIGHT_LOW_TICKS: u32 = 5_000;
-
-/// 找屏阶段背光的高电平持续节拍。
-const BACKLIGHT_HIGH_TICKS: u32 = 1_000;
+/// 点击切换的整屏颜色。第一项是上电初始色。
+const PALETTE: [(Rgb565, &str); 5] = [
+    (Rgb565::new(31, 63, 31), "white"),
+    (Rgb565::new(31, 0, 0), "red"),
+    (Rgb565::new(0, 63, 0), "green"),
+    (Rgb565::new(0, 0, 31), "blue"),
+    (Rgb565::new(31, 40, 0), "amber"),
+];
 
 /// 复位释放到触摸控制器可应答的时间。手册 `Tron` 为复位后重初始化 100ms 下限。
 const TOUCH_BOOT_MILLIS: u32 = 150;
@@ -73,6 +80,30 @@ const TOUCH_RETRY_MILLIS: u32 = 100;
 /// 一直自旋。按字节限时把这类访问变成错误返回,主循环照常继续。
 fn i2c_config() -> I2cConfig {
     I2cConfig::default().with_software_timeout(SoftwareTimeout::PerByte(Duration::from_millis(1)))
+}
+
+/// 空 waker:触摸任务由主循环每 1ms 推一次,事件靠硬件锁存而不是靠唤醒。
+fn noop_waker() -> Waker {
+    const VTABLE: RawWakerVTable = RawWakerVTable::new(
+        |_| RawWaker::new(core::ptr::null(), &VTABLE),
+        |_| {},
+        |_| {},
+        |_| {},
+    );
+    // SAFETY:`RawWaker` 只带一个空指针,四个操作都不解引用,满足契约。
+    unsafe { Waker::from_raw(RawWaker::new(core::ptr::null(), &VTABLE)) }
+}
+
+/// 把启动阶段几个立即完成的异步调用跑完。
+fn block_on<F: Future>(fut: F) -> F::Output {
+    let waker = noop_waker();
+    let mut cx = Context::from_waker(&waker);
+    let mut fut = pin!(fut);
+    loop {
+        if let Poll::Ready(value) = fut.as_mut().poll(&mut cx) {
+            return value;
+        }
+    }
 }
 
 #[main]
@@ -163,9 +194,11 @@ fn main() -> ! {
     let i2c2 = I2c::new(peripherals.I2C0, i2c_config())
         .expect("I2C0 configuration is static and valid")
         .with_sda(peripherals.GPIO8)
-        .with_scl(peripherals.GPIO9);
+        .with_scl(peripherals.GPIO9)
+        .into_async();
 
-    let mut candidate = touch::Touch::new(i2c2, touch_irq, display::panel_size());
+    let mut touch_irq = touch_irq;
+    let mut candidate = touch::Touch::new(i2c2, display::panel_size());
     // 控制器不在場时不保留句柄:主循环因此既不会读这条总线,也不会把缺失当成
     // 「一直没触摸」。模组要接上必须重新上电,本阶段不做热插拔重探。
     //
@@ -173,10 +206,10 @@ fn main() -> ! {
     // 可能更久,所以按固定间隔重试,并在日志里记下第几次应答。
     let mut touch = None;
     for attempt in 1..=TOUCH_PROBE_ATTEMPTS {
-        match candidate.probe() {
+        match block_on(candidate.probe()) {
             Ok(()) => {
                 println!("touch: CST816D answered on attempt {}", attempt);
-                match candidate.configure() {
+                match block_on(candidate.configure()) {
                     Ok(()) => println!("touch: mode registers written"),
                     Err(error) => println!("touch: mode register write failed: {:?}", error),
                 }
@@ -245,11 +278,41 @@ fn main() -> ! {
         presence_name(presence::BMS)
     );
 
-    // 9. 音频自检音(有限段)播完即停,随后进入找屏阶段。
+    // 9. 音频自检音有限段播完即停;背光常亮,整屏颜色由点击切换。
     audio.poll();
     backlight.set_low();
-    let mut backlight_on = true;
-    let mut backlight_wait: u32 = 0;
+    let pending_color: Cell<Option<usize>> = Cell::new(None);
+
+    // 触摸任务:等 `CTP_IRQ` 下降沿(GPIO 中断锁存,不会漏边沿),再异步读报文。
+    // 接触边沿由 crate 的 `TouchState` 判定,一次按下只切一次颜色。
+    let mut touch_task = pin!(async {
+        // 换色只登记,不在这个任务里做:整屏填充要 55ms,而填充期间 IRQ 监听是开着的,
+        // 抬手边沿靠中断锁存,不会因为慢动作丢失。
+        let mut color_index = 0_usize;
+        loop {
+            match touch.as_mut() {
+                Some(device) => {
+                    touch_irq.wait_for_falling_edge().await;
+                    if let Some(reading) = device.read().await {
+                        if reading.pressed {
+                            color_index = (color_index + 1) % PALETTE.len();
+                            pending_color.set(Some(color_index));
+                            match reading.point {
+                                Some((x, y)) => println!(
+                                    "tap: x={} y={} color={}",
+                                    x, y, PALETTE[color_index].1
+                                ),
+                                None => println!("tap: color={}", PALETTE[color_index].1),
+                            }
+                        }
+                    }
+                }
+                None => pending::<()>().await,
+            }
+        }
+    });
+    let waker = noop_waker();
+    let mut cx = Context::from_waker(&waker);
 
     let mut ticks: u32 = 0;
     let mut tach_total: u32 = 0;
@@ -262,16 +325,11 @@ fn main() -> ! {
         tach.poll();
         audio.poll();
 
-        if let Some(touch) = touch.as_mut() {
-            if let Some(reading) = touch.poll() {
-                match reading.point {
-                    Some((x, y)) => println!("touch: press x={} y={}", x, y),
-                    None if reading.contact => println!(
-                        "touch: press raw=({}, {}) outside panel",
-                        reading.snapshot.raw_x, reading.snapshot.raw_y
-                    ),
-                    None => println!("touch: release"),
-                }
+        // 每 1ms 推进一次触摸任务:无事件时立即返回,有事件时完成读取。
+        let _ = touch_task.as_mut().poll(&mut cx);
+        if let Some(index) = pending_color.take() {
+            if display_ready {
+                let _ = display.fill(PALETTE[index].0);
             }
         }
 
@@ -285,39 +343,6 @@ fn main() -> ! {
             }
         }
 
-        // 找屏阶段把背光做成 5s 低 / 1s 高:模组、开关管、16P 第 2 触点任一段通,
-        // 屏都会跟着一亮一灭;全黑则说明这几段都没电。
-        if backlight_wait == 0 {
-            backlight_on = !backlight_on;
-            if backlight_on {
-                backlight.set_low();
-            } else {
-                backlight.set_high();
-            }
-            backlight_wait = if backlight_on {
-                BACKLIGHT_LOW_TICKS
-            } else {
-                BACKLIGHT_HIGH_TICKS
-            };
-
-            // 与背光同相翻转整屏:背光完全不亮时,借着外部光源仍能看出画面在动,
-            // 因此「屏没数据」与「背光没电」可以分开判定。
-            if display_ready {
-                let color = if backlight_on {
-                    Rgb565::new(31, 63, 31)
-                } else {
-                    Rgb565::new(31, 0, 0)
-                };
-                let _ = display.fill(color);
-            }
-
-            println!(
-                "backlight: {} image={}",
-                if backlight_on { "on" } else { "off" },
-                if backlight_on { "white" } else { "red" }
-            );
-        }
-        backlight_wait -= 1;
 
         if ticks % TACH_REPORT_TICKS == 0 {
             let pulses = tach.take_pulses();
