@@ -138,42 +138,34 @@ fn main() -> ! {
         InputConfig::default().with_pull(Pull::Up),
     );
 
-    // 静默 2s 让芯片完成基线校准,再以 100ms 周期读报文区。
-    delay.delay_millis(2_000);
-    let mut last: Option<([u8; 16], bool)> = None;
-    let mut errors = 0_u32;
-    loop {
-        let mut core = [0_u8; 16];
-        match bus.write_read(ADDRESS, &[0x00], &mut core) {
-            Ok(()) => {
-                let now = (core, irq.is_high());
-                if last != Some(now) {
-                    let previous = last.replace(now);
-                    println!(
-                        "touch: gesture=0x{:02x} fingers={} raw=({}, {}) irq={} errors={}",
-                        core[1],
-                        core[2] & 0x0f,
-                        ((core[3] as u16 & 0x0f) << 8) | core[4] as u16,
-                        ((core[5] as u16 & 0x0f) << 8) | core[6] as u16,
-                        level_text(now.1),
-                        errors
-                    );
-                    print!("regs:");
-                    for (index, value) in core.iter().enumerate() {
-                        let before = previous.map(|state| state.0[index]);
-                        if before != Some(*value) {
-                            print!(" 0x{:02x}=0x{:02x}", index, value);
-                        }
-                    }
-                    println!();
-                }
-            }
-            Err(_) => {
-                errors += 1;
-                if errors % 50 == 1 {
-                    println!("read: failed ({} error(s) so far)", errors);
-                }
-            }
+    // 按 CST816D 自己的库(max22-/cst816d)的 begin() 初始化:复位 100/100 后核对
+    // ChipID,再写 DisAutoSleep=1、IrqCtl=0x41(点触模式)、IrqPulseWidth=1、
+    // NorScanPer=1。此前读到的 IrqCtl 是 0x70,少了 bit0,且 NorScanPer 为 0。
+    for (register, value) in [(0xFE_u8, 0x01_u8), (0xFA, 0x41), (0xED, 0x01), (0xEE, 0x01)] {
+        let mut before = [0_u8; 1];
+        let read = bus.write_read(ADDRESS, &[register], &mut before).is_ok();
+        let wrote = bus.write(ADDRESS, &[register, value]).is_ok();
+        let mut after = [0_u8; 1];
+        let reread = bus.write_read(ADDRESS, &[register], &mut after).is_ok();
+        println!(
+            "cfg 0x{:02x}: {}=>0x{:02x} (read={} write={} reread={})",
+            register, before[0], after[0], read, wrote, reread
+        );
+    }
+    delay.delay_millis(200);
+
+    // 轮询报文区并同时采 IRQ,持续 90 秒。
+    println!("poll: start, touch the panel now");
+    let start = esp_hal::time::Instant::now();
+    let mut last_edge = irq.is_high();
+    let mut edges = 0_u32;
+    let mut last = [0xff_u8; 7];
+    let mut next_alive = 30_000u64;
+    while start.elapsed().as_millis() < 900_000 {
+        let now_irq = irq.is_high();
+        if now_irq != last_edge {
+            last_edge = now_irq;
+            edges += 1;
         }
         delay.delay_millis(5);
         if start.elapsed().as_millis() >= next_alive {
