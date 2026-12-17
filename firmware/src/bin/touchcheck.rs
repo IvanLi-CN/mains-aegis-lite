@@ -143,29 +143,29 @@ fn main() -> ! {
     let mut last: Option<([u8; 16], bool)> = None;
     let mut errors = 0_u32;
     loop {
-        let mut report = [0_u8; TOUCH_LEN];
-        match bus.write_read(ADDRESS, &[TOUCH_REGISTER], &mut report) {
+        let mut core = [0_u8; 16];
+        match bus.write_read(ADDRESS, &[0x00], &mut core) {
             Ok(()) => {
-                let mut now = [0_u8; TOUCH_LEN + 1];
-                now[..TOUCH_LEN].copy_from_slice(&report);
-                now[TOUCH_LEN] = u8::from(irq.is_high());
+                let now = (core, irq.is_high());
                 if last != Some(now) {
-                    last = Some(now);
+                    let previous = last.replace(now);
                     println!(
                         "touch: gesture=0x{:02x} fingers={} raw=({}, {}) irq={} errors={}",
-                        report[0],
-                        report[1] & 0x0f,
-                        ((report[2] as u16 & 0x0f) << 8) | report[3] as u16,
-                        ((report[4] as u16 & 0x0f) << 8) | report[5] as u16,
-                        level_text(now[TOUCH_LEN] == 1),
+                        core[1],
+                        core[2] & 0x0f,
+                        ((core[3] as u16 & 0x0f) << 8) | core[4] as u16,
+                        ((core[5] as u16 & 0x0f) << 8) | core[6] as u16,
+                        level_text(now.1),
                         errors
                     );
-                }
-            }
-            Err(error) => {
-                errors += 1;
-                if errors % 50 == 1 {
-                    println!("read: {:?} ({} error(s) so far)", error, errors);
+                    print!("regs:");
+                    for (index, value) in core.iter().enumerate() {
+                        let before = previous.map(|state| state.0[index]);
+                        if before != Some(*value) {
+                            print!(" 0x{:02x}=0x{:02x}", index, value);
+                        }
+                    }
+                    println!();
                 }
             }
             Err(_) => {
