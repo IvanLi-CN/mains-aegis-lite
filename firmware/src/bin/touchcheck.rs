@@ -167,6 +167,17 @@ fn main() -> ! {
             last_edge = now_irq;
             edges += 1;
         }
+        let mut header = [0_u8; 7];
+        if bus.write_read(ADDRESS, &[0x00], &mut header).is_ok() && header != last {
+            println!(
+                "poll: {:?} irq={} edges={} at {}ms",
+                header,
+                level_text(now_irq),
+                edges,
+                start.elapsed().as_millis()
+            );
+            last = header;
+        }
         delay.delay_millis(5);
         if start.elapsed().as_millis() >= next_alive {
             next_alive += 30_000;
