@@ -4,7 +4,8 @@
 //! 连通性自检固件。
 //!
 //! 与主固件分开编译(见 docs/solutions/bring-up/gpio-net-selfcheck.md),不初始化
-//! 任何外设:屏、触摸、EEPROM、音频、风扇全都不参与,缺件也跑得完一轮。
+//! 任何外设:屏、触摸、EEPROM、音频、风扇全都不参与,缺件也跑得完一轮。触摸链路
+//! 有主动的 I2C 传输,单独放在 `touchcheck`,本文件只做只读探针。
 //!
 //! 做法是把芯片内部上下拉当探针。每条网络在板上有一只外部电阻:上拉到 3V3 或
 //! 下拉到 GND。内部电阻是 RPD/RPU 典型 45kΩ,与外部 4.7kΩ 或 10kΩ 组成分压:
@@ -22,10 +23,8 @@ use esp_backtrace as _;
 use esp_hal::clock::CpuClock;
 use esp_hal::delay::Delay;
 use esp_hal::efuse;
-use esp_hal::gpio::{AnyPin, DriveStrength, Input, InputConfig, Level, Output, OutputConfig, Pull};
-use esp_hal::i2c::master::{Config as I2cConfig, I2c, SoftwareTimeout};
+use esp_hal::gpio::{AnyPin, Input, InputConfig, Pull};
 use esp_hal::main;
-use esp_hal::time::{Duration, Rate};
 use esp_println::{print, println};
 
 /// 换过上下拉后的建立时间。网络只有几十 pF、内部电阻 45kΩ,1ms 已远超 RC 时间。
@@ -33,14 +32,6 @@ const SETTLE_MILLIS: u32 = 1;
 
 /// 全量报告的重复周期。返工后不必重新烧写,看下一轮就够。
 const REPORT_PERIOD_MILLIS: u32 = 5_000;
-
-/// 触摸复位释放后的等待时间。手册 `Tron` 为复位后重初始化 100ms 下限,取 300ms
-/// 以覆盖模组侧 RC 与器件个体差异。
-const TOUCH_SETTLE_MILLIS: u32 = 300;
-
-/// 触摸复位低脉冲宽度。手册 `Trst` 只有 0.1ms 下限,这里取 20ms:模组侧的
-/// 强上拉可能带 RC,短脉冲在触点上未必成形。
-const TOUCH_RESET_LOW_MILLIS: u32 = 20;
 
 /// 网络上那只外部电阻的方向与阻值。阻值只用于日志,判据只看方向。
 #[derive(Clone, Copy)]
@@ -302,7 +293,6 @@ fn main() -> ! {
     );
 
     report(&delay, 1, true);
-    touch_check(&delay);
 
     let mut round = 1_u32;
     loop {
@@ -380,200 +370,4 @@ fn report(delay: &Delay, round: u32, verbose: bool) {
             );
         }
     }
-}
-
-/// 触摸链路自检:走 16P 的 `TP_RESET`(13)、`CTP_IRQ`(12)与 `I2C2`(10/11)。
-///
-/// 这是本文件唯一会驱动引脚的一段:探针段只读,而这一段必须发复位脉冲并主动
-/// 发起 I2C 传输。顺序按手册:`Trst` ≥ 0.1ms 的复位脉冲,释放后等 ≥ `Tron` 100ms。
-/// 随后把 `I2C2` 全地址段扫一遍:有应答说明地址或型号与 CST816D 不同;全空则
-/// 指向模组侧控制器或其供电,而不是主控配置。
-fn touch_check(delay: &Delay) {
-    // 先被动看两条模组侧线:不加内部上下拉、不驱动,只统计低电平样本与跳变。
-    // 静电线只有一种电平;被驱动的输出会出现周期性窄脉冲。
-    observe_pulses(delay, 16, "contact13", 400_000);
-    observe_pulses(delay, 17, "contact12", 400_000);
-
-    // 复位按网表定义打在触点 13:先按手册给一次低脉冲。
-    pulse_low(delay, 16);
-    delay.delay_millis(TOUCH_SETTLE_MILLIS);
-
-    // 触点 13 的持有态直接决定芯片是否处于复位,而「放过一次低脉冲后由谁撑着这条线」
-    // 此前从未单独验证。三种态各扫一次总线:
-    // - open:不驱动,线由模组侧自己撑住;
-    // - high:推挽拉高,主控明确保证芯片不在复位;
-    // - low :推挽拉低,芯片被按在复位里。这一态是矩阵的对照,它必须给出与前两者
-    //   不同的结果,否则说明扫描根本没反映复位电平。
-    for hold in [ResetHold::Open, ResetHold::High, ResetHold::Low] {
-        hold_reset(hold);
-        delay.delay_millis(TOUCH_SETTLE_MILLIS);
-        for (sda, scl) in [(8_u8, 9_u8), (9, 8)] {
-            scan_and_report(delay, sda, scl, hold.label());
-        }
-    }
-
-    // 收尾时把复位线明确拉高:主固件就是以推挽高电平让触摸芯片工作的。
-    hold_reset(ResetHold::High);
-}
-
-/// 触点 13(复位线)的持有态。
-#[derive(Clone, Copy)]
-enum ResetHold {
-    /// 不驱动,线由模组侧自己撑住。
-    Open,
-    /// 推挽拉高,主控明确让芯片处于非复位。
-    High,
-    /// 推挽拉低,芯片被按在复位里。
-    Low,
-}
-
-impl ResetHold {
-    fn label(self) -> &'static str {
-        match self {
-            ResetHold::Open => "open",
-            ResetHold::High => "high",
-            ResetHold::Low => "low",
-        }
-    }
-}
-
-/// 把触点 13 置成给定持有态。
-///
-/// 句柄丢掉后焊盘保持配置(esp-hal 的 `Output` 没有 `Drop` 复位),所以这里不必
-/// 长期持有 token;下一次调用会用 `steal()` 重新接管同一条线。
-fn hold_reset(hold: ResetHold) {
-    const GPIO: u8 = 16;
-    let config = OutputConfig::default().with_drive_strength(DriveStrength::_20mA);
-    match hold {
-        ResetHold::Open => drop(Input::new(
-            unsafe { AnyPin::steal(GPIO) },
-            InputConfig::default(),
-        )),
-        ResetHold::High => drop(Output::new(
-            unsafe { AnyPin::steal(GPIO) },
-            Level::High,
-            config,
-        )),
-        ResetHold::Low => drop(Output::new(
-            unsafe { AnyPin::steal(GPIO) },
-            Level::Low,
-            config,
-        )),
-    }
-}
-
-/// 扫一遍 `I2C2` 全地址段,按「持有态 + 接法」打一行。
-fn scan_and_report(delay: &Delay, sda: u8, scl: u8, tag: &str) {
-    let sda_idle = Input::new(
-        unsafe { AnyPin::steal(sda) },
-        InputConfig::default().with_pull(Pull::Up),
-    );
-    let scl_idle = Input::new(
-        unsafe { AnyPin::steal(scl) },
-        InputConfig::default().with_pull(Pull::Up),
-    );
-    delay.delay_millis(1);
-    let (sda_high, scl_high) = (sda_idle.is_high(), scl_idle.is_high());
-    drop(sda_idle);
-    drop(scl_idle);
-
-    match scan_bus(sda, scl) {
-        Some(address) => {
-            let mut bus = touch_bus(sda, scl);
-            let mut id = [0_u8; 1];
-            match bus.write_read(0x15, &[0xA7], &mut id) {
-                Ok(()) => println!(
-                    "touch: reset={} sda=gpio{} scl=gpio{} idle sda={} scl={} => ack 0x{:02x} chip id 0x{:02x}",
-                    tag,
-                    sda,
-                    scl,
-                    level_text(sda_high),
-                    level_text(scl_high),
-                    address,
-                    id[0]
-                ),
-                Err(_) => println!(
-                    "touch: reset={} sda=gpio{} scl=gpio{} idle sda={} scl={} => ack 0x{:02x}, chip id read failed",
-                    tag,
-                    sda,
-                    scl,
-                    level_text(sda_high),
-                    level_text(scl_high),
-                    address
-                ),
-            }
-        }
-        None => println!(
-            "touch: reset={} sda=gpio{} scl=gpio{} idle sda={} scl={} => no ack",
-            tag,
-            sda,
-            scl,
-            level_text(sda_high),
-            level_text(scl_high)
-        ),
-    }
-}
-
-/// 被动观察:不加内部上下拉、不驱动,连续采样一段时间,记录低电平样本数与跳变数。
-///
-/// 用途是把「静态上拉」与「被驱动的输出」分开:静电线只有一种电平,被驱动的线
-/// 会出现周期性的窄脉冲(屏的 `TE` 就是 60Hz 一个、宽度约一行的脉冲)。
-fn observe_pulses(delay: &Delay, gpio: u8, label: &str, samples: u32) -> u32 {
-    let pin = Input::new(unsafe { AnyPin::steal(gpio) }, InputConfig::default());
-    delay.delay_millis(1);
-    let mut lows = 0_u32;
-    let mut edges = 0_u32;
-    let mut last = pin.is_high();
-    for _ in 0..samples {
-        let now = pin.is_high();
-        if !now {
-            lows += 1;
-        }
-        if now != last {
-            edges += 1;
-            last = now;
-        }
-    }
-    println!(
-        "touch: {} gpio{} passive {} samples lows={} edges={}",
-        label, gpio, samples, lows, edges
-    );
-    drop(pin);
-    lows
-}
-
-/// 把给定引脚拉低 20ms 再释放。手册 `Trst` 只要 0.1ms,20ms 覆盖模组侧 RC。
-fn pulse_low(delay: &Delay, gpio: u8) {
-    let mut out = Output::new(
-        unsafe { AnyPin::steal(gpio) },
-        Level::Low,
-        OutputConfig::default().with_drive_strength(DriveStrength::_5mA),
-    );
-    delay.delay_millis(TOUCH_RESET_LOW_MILLIS);
-    out.set_high();
-}
-
-/// 全地址段扫描:写一字节与读一字节各试一次,返回第一个应答地址。
-fn scan_bus(sda: u8, scl: u8) -> Option<u8> {
-    let mut bus = touch_bus(sda, scl);
-    for address in 0x08..=0x77_u8 {
-        let mut byte = [0_u8; 1];
-        if bus.write(address, &[0x00]).is_ok() || bus.read(address, &mut byte).is_ok() {
-            return Some(address);
-        }
-    }
-    None
-}
-
-/// 按给定引脚开后 `I2C2`。
-fn touch_bus(sda: u8, scl: u8) -> I2c<'static, esp_hal::Blocking> {
-    I2c::new(
-        unsafe { esp_hal::peripherals::I2C0::steal() },
-        I2cConfig::default()
-            .with_frequency(Rate::from_khz(100))
-            .with_software_timeout(SoftwareTimeout::PerByte(Duration::from_millis(1))),
-    )
-    .expect("I2C0 configuration is static and valid")
-    .with_sda(unsafe { AnyPin::steal(sda) })
-    .with_scl(unsafe { AnyPin::steal(scl) })
 }

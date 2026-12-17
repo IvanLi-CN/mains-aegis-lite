@@ -59,9 +59,6 @@ const BACKLIGHT_LOW_TICKS: u32 = 5_000;
 /// 找屏阶段背光的高电平持续节拍。
 const BACKLIGHT_HIGH_TICKS: u32 = 1_000;
 
-/// 触摸复位脉冲宽度。手册 `Trst` 典型 0.1ms,取 1ms 留余量。
-const TOUCH_RESET_HOLD_MILLIS: u32 = 1;
-
 /// 复位释放到触摸控制器可应答的时间。手册 `Tron` 为复位后重初始化 100ms 下限。
 const TOUCH_BOOT_MILLIS: u32 = 150;
 
@@ -145,16 +142,21 @@ fn main() -> ! {
         println!("display: white fill in {:?}", fill_started.elapsed());
     }
 
-    // 5. 触摸:`TP_RESET` 先保持复位,初始化 `I2C2` 后再释放并探测。
-    let mut touch_reset = Output::new(peripherals.GPIO16, Level::Low, OutputConfig::default());
+    // 5. 触摸:`TP_RESET` 从接管起就固定在有效电平,不发复位脉冲。
+    //
+    //    模组给这条线并了上拉,主控复位期间该脚是高阻,芯片从加电起就在工作态。主控
+    //    接管后再打一次低脉冲,等于把一颗已经初始化好的芯片推进未定义状态:实测低电平
+    //    期间它不应答,而保持高电平才必答。所以这里只做一件事——把线驱动到高并一直
+    //    保持,不做周期性复位。
+    let touch_reset = Output::new(peripherals.GPIO16, Level::High, OutputConfig::default());
     let touch_irq = Input::new(
         peripherals.GPIO17,
         InputConfig::default().with_pull(Pull::Up),
     );
 
-    delay.delay_millis(TOUCH_RESET_HOLD_MILLIS);
-    touch_reset.set_high();
     delay.delay_millis(TOUCH_BOOT_MILLIS);
+    // 只绑定一次,保证这条线在整个运行期都是推挽高电平。
+    let _touch_reset = touch_reset;
 
     let i2c2 = I2c::new(peripherals.I2C0, i2c_config())
         .expect("I2C0 configuration is static and valid")
