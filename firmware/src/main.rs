@@ -142,13 +142,15 @@ fn main() -> ! {
         println!("display: white fill in {:?}", fill_started.elapsed());
     }
 
-    // 5. 触摸:`TP_RESET` 从接管起就固定在有效电平,不发复位脉冲。
+    // 5. 触摸:`TP_RESET` 上电复位一次,之后固定在高电平,运行期不再拉低。
     //
-    //    模组给这条线并了上拉,主控复位期间该脚是高阻,芯片从加电起就在工作态。主控
-    //    接管后再打一次低脉冲,等于把一颗已经初始化好的芯片推进未定义状态:实测低电平
-    //    期间它不应答,而保持高电平才必答。所以这里只做一件事——把线驱动到高并一直
-    //    保持,不做周期性复位。
-    let touch_reset = Output::new(peripherals.GPIO16, Level::High, OutputConfig::default());
+    //    手册 §7.2:进入 Sleep Mode 后只有复位脚能把它切回 Dynamic Mode,所以上电
+    //    这一次复位是必要的。低电平保持 30ms(手册 `Trst` 只要求 ≥0.1ms,取厂商
+    //    驱动的 30ms),释放后等 `Tron`(取 150ms)。实测该线拉低时芯片确实掉出总线
+    //    (NACK),释放后恢复应答,确认这条线接在芯片的 `RST` 上。
+    let mut touch_reset = Output::new(peripherals.GPIO16, Level::Low, OutputConfig::default());
+    delay.delay_millis(30);
+    touch_reset.set_high();
     let touch_irq = Input::new(
         peripherals.GPIO17,
         InputConfig::default().with_pull(Pull::Up),

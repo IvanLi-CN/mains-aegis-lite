@@ -3,11 +3,8 @@
 
 //! 触摸链路功能探针。
 //!
-//! 只做一件事:`TP_RESET` 从加电起保持高电平,然后正常地跟 `0x15` 通信。
-//!
-//! 不做线路试验,也不打复位脉冲。模组给 `TP_RESET` 并了上拉,主控复位期间该脚是
-//! 高阻,所以芯片从加电起就在工作态;主控接管后再拉低一次,等于把一颗已经初始化好
-//! 的芯片推进未定义状态。探针因此只保证这一条线的不变式,其余全部交给正常的 I2C。
+//! 正常地跟 `0x15` 通信:需要时只复位一次,其余时间让 `TP_RESET` 保持高电平。
+//! 不做线路试验。
 
 esp_bootloader_esp_idf::esp_app_desc!();
 
@@ -19,15 +16,11 @@ use esp_hal::gpio::{AnyPin, Input, InputConfig, Level, Output, OutputConfig, Pul
 use esp_hal::i2c::master::{Config as I2cConfig, I2c, SoftwareTimeout};
 use esp_hal::main;
 use esp_hal::time::{Duration, Rate};
-use esp_println::println;
+use esp_println::{print, println};
 
-/// 触摸控制器的 7 位地址、芯片 ID 寄存器与报文区起点。
 const ADDRESS: u8 = 0x15;
 const CHIP_ID: u8 = 0xA7;
-const TOUCH_REGISTER: u8 = 0x01;
-const TOUCH_LEN: usize = 6;
 
-/// 引脚取自 `hardware/netlist/DESIGN-panel.md` §七:经 16P 到屏模组。
 const SDA: u8 = 8;
 const SCL: u8 = 9;
 const TP_RESET: u8 = 16;
@@ -41,7 +34,6 @@ fn level_text(high: bool) -> &'static str {
     }
 }
 
-/// 只读地看一眼某条线的空闲电平。上拉由本板 4.7kΩ 提供,内部上拉只是兜底。
 fn idle_level(gpio: u8) -> bool {
     let line = Input::new(
         unsafe { AnyPin::steal(gpio) },
@@ -57,21 +49,22 @@ fn main() -> ! {
 
     println!("board: mac={}", efuse::base_mac_address());
 
-    // 接管即拉高,整个运行期不再动它。
-    let _touch_reset = Output::new(
+    // 上电复位一次:低脉冲 200ms,释放后等 Tron(>=100ms,取 200ms)。
+    let mut touch_reset = Output::new(
         unsafe { esp_hal::peripherals::GPIO16::steal() },
-        Level::High,
+        Level::Low,
         OutputConfig::default(),
     );
+    delay.delay_millis(200);
+    touch_reset.set_high();
     let _ = TP_RESET;
+    delay.delay_millis(200);
 
-    // 这条线只作输入;`CTP_IRQ` 由模组推低表示有待读报文。
+    // `CTP_IRQ` 只作输入;空闲被上拉为高。
     let irq = Input::new(
         unsafe { esp_hal::peripherals::GPIO17::steal() },
         InputConfig::default().with_pull(Pull::Up),
     );
-
-    delay.delay_millis(200);
     println!(
         "bus: idle sda={} scl={} irq={}",
         level_text(idle_level(SDA)),
@@ -109,8 +102,45 @@ fn main() -> ! {
         Err(error) => println!("id: {:?}", error),
     }
 
-    // 报文只在变化时打一行;IRQ 一并记下,方便分辨「没报点」与「报点没被读到」。
-    let mut last: Option<[u8; TOUCH_LEN + 1]> = None;
+    // 判定哪根线真的接在芯片 RST 上:拉低时芯片应掉出总线(NACK),放开等待后回来。
+    touch_reset.set_low();
+    delay.delay_millis(100);
+    let held = bus.write_read(ADDRESS, &[CHIP_ID], &mut id).is_ok();
+    touch_reset.set_high();
+    delay.delay_millis(300);
+    let mut back = [0_u8; 1];
+    let released = bus.write_read(ADDRESS, &[CHIP_ID], &mut back).is_ok();
+    println!(
+        "hold gpio16: ack-while-low={} ack-after-release={} id=0x{:02x}",
+        held, released, back[0]
+    );
+
+    drop(irq);
+    let mut alt = Output::new(
+        unsafe { esp_hal::peripherals::GPIO17::steal() },
+        Level::High,
+        OutputConfig::default(),
+    );
+    alt.set_low();
+    delay.delay_millis(100);
+    let held17 = bus.write_read(ADDRESS, &[CHIP_ID], &mut id).is_ok();
+    alt.set_high();
+    delay.delay_millis(300);
+    let rel17 = bus.write_read(ADDRESS, &[CHIP_ID], &mut back).is_ok();
+    println!(
+        "hold gpio17: ack-while-low={} ack-after-release={} id=0x{:02x}",
+        held17, rel17, back[0]
+    );
+    drop(alt);
+
+    let irq = Input::new(
+        unsafe { esp_hal::peripherals::GPIO17::steal() },
+        InputConfig::default().with_pull(Pull::Up),
+    );
+
+    // 静默 2s 让芯片完成基线校准,再以 100ms 周期读报文区。
+    delay.delay_millis(2_000);
+    let mut last: Option<([u8; 16], bool)> = None;
     let mut errors = 0_u32;
     loop {
         let mut report = [0_u8; TOUCH_LEN];
@@ -138,7 +168,13 @@ fn main() -> ! {
                     println!("read: {:?} ({} error(s) so far)", error, errors);
                 }
             }
+            Err(_) => {
+                errors += 1;
+                if errors % 50 == 1 {
+                    println!("read: failed ({} error(s) so far)", errors);
+                }
+            }
         }
-        delay.delay_millis(20);
+        delay.delay_millis(100);
     }
 }
