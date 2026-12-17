@@ -343,7 +343,6 @@ fn main() -> ! {
             }
         }
 
-
         if ticks % TACH_REPORT_TICKS == 0 {
             let pulses = tach.take_pulses();
             tach_total = tach_total.wrapping_add(pulses);

@@ -7,12 +7,10 @@
 //! crate `cst816d` 拥有寄存器访问、报文解码与边沿状态机;本文件只负责把它接到
 //! `I2C2`、`CTP_IRQ` 与屏坐标空间。
 
-use cst816d::{
-    logic, Config as TouchConfig, Cst816d, Orientation, Poll, TouchSnapshot, TouchState,
-};
-use esp_hal::gpio::Input;
+use cst816d::{logic, Config as TouchConfig, Cst816d, Orientation, Poll, TouchState};
 use esp_hal::i2c::master::{Error as I2cError, I2c};
 use esp_hal::Async;
+use esp_println::println;
 
 /// 一次读取的结果。
 pub struct Reading {

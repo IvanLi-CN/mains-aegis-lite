@@ -156,6 +156,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e550967104d00530b4ff11b3bb7b315a111843fcbfff184d3bc19e396672d732"
 dependencies = [
  "embedded-hal 1.0.0",
+ "embedded-hal-async",
 ]
 
 [[package]]
