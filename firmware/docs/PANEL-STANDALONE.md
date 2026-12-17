@@ -99,9 +99,9 @@
 | `display_task` | 颜色槽 | `SPI2` 异步（`half_duplex_write_async`） |
 | `status_task` | 1ms 定时节拍 | 纯 GPIO |
 | `boards_task` | 5s 定时器 | `I2C1` 异步 |
-| `audio_task` | 1ms 节拍，自检音播完即退出 | `I2S` 仍为阻塞 DMA，见下方注 |
+| `audio_task` | `wait_async`（I²S DMA 完成） | `I2S` 异步（`.into_async()`） |
 
-三条总线全部是 `Async` 驱动器：`SPI2`、`I2C1`、`I2C2` 都经 `into_async()`，源码里不再存在 `Blocking` 模式的 SPI/I²C 句柄。注：`esp-hal` 的 `half_duplex_write_async` 对小于 FIFO 的写仍会走一次阻塞写入，那只是几条寄存器命令（微秒级），大块帧数据走中断驱动的异步路径。
+四条总线全部是 `Async` 驱动器：`SPI2`、`I2C1`、`I2C2` 与 `I2S` 都经 `into_async()`，源码里不再存在 `Blocking` 模式的 SPI/I²C/I²S 句柄。注：`esp-hal` 的 `half_duplex_write_async` 对小于 FIFO 的写仍会走一次阻塞写入，那只是几条寄存器命令（微秒级），大块帧数据走中断驱动的异步路径。
 
 ### 4.1 风扇控制策略
 

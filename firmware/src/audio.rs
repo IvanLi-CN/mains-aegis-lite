@@ -2,13 +2,15 @@
 //!
 //! 只实现变体甲(功放 + 扬声器),见 `docs/AUDIO-VARIANT.md`。上电后送出
 //! `SEGMENT_LIMIT` 段 1kHz 正弦即按手册顺序停播(先关 `SD_MODE`,等 FIFO 播完,
-//! 再停时钟),之后 `poll` 不再做事。自检音只在上电时响一次,不常驻发声。
+//! 再停时钟),之后任务结束。自检音只在上电时响一次,不常驻发声。
+//!
+//! DMA 传输走 `I2sTx<'d, Async>` 的 `write` + `wait_async`,等待期间不占 CPU。
 
-use esp_hal::delay::Delay;
+use embassy_time::{Duration as AsyncDuration, Timer};
 use esp_hal::dma::DmaTxBuf;
 use esp_hal::gpio::Output;
-use esp_hal::i2s::master::{I2sTx, I2sTxDmaTransfer};
-use esp_hal::Blocking;
+use esp_hal::i2s::master::I2sTx;
+use esp_hal::Async;
 use esp_println::println;
 
 /// 采样率。见 `docs/DEVICE-FACTS.md` §1.5。
@@ -36,97 +38,68 @@ const SEGMENT_LIMIT: u32 = 2;
 /// 停时钟前留给 FIFO 的余量。手册要求 `SD_MODE` 先进入关断,时钟才能停。
 const CLOCK_RUNOUT_MILLIS: u32 = 2;
 
-enum State<'d> {
-    Idle(I2sTx<'d, Blocking>, DmaTxBuf),
-    Playing(I2sTxDmaTransfer<'d, Blocking, DmaTxBuf>),
-}
-
 pub struct Audio<'d> {
-    state: Option<State<'d>>,
+    tx: Option<I2sTx<'d, Async>>,
+    buffer: Option<DmaTxBuf>,
     sd_mode: Output<'d>,
-    segments: u32,
-    failed: bool,
-    stopped: bool,
 }
 
 impl<'d> Audio<'d> {
-    pub fn new(tx: I2sTx<'d, Blocking>, sd_mode: Output<'d>, buffer: DmaTxBuf) -> Self {
+    pub fn new(tx: I2sTx<'d, Async>, sd_mode: Output<'d>, buffer: DmaTxBuf) -> Self {
         Self {
-            state: Some(State::Idle(tx, buffer)),
+            tx: Some(tx),
+            buffer: Some(buffer),
             sd_mode,
-            segments: 0,
-            failed: false,
-            stopped: false,
         }
     }
 
-    /// 自检音是否已经播完并关断。
-    pub fn is_finished(&self) -> bool {
-        self.state.is_none()
-    }
+    /// 播放自检音,播满 `SEGMENT_LIMIT` 段后按手册顺序关断放大器。
+    ///
+    /// 全程是异步等待:每段的 DMA 完成由 `wait_async` 挂起任务,风扇、测速与
+    /// 触摸任务照常运行。
+    pub async fn play(mut self) {
+        let mut tx = self.tx.take().expect("audio tx");
+        let mut buffer = self.buffer.take().expect("audio buffer");
 
-    /// 续播下一段,或者播满 `SEGMENT_LIMIT` 段后按手册顺序停播。每次调用只占用
-    /// 一个缓冲段的时长,主循环的风扇、测速与触摸照常运行。
-    pub fn poll(&mut self) {
-        let Some(state) = self.state.take() else {
-            return;
-        };
+        fill_sine(buffer.as_mut_slice());
+        // 首帧落在正弦零点,取第二帧才能看出数据确实非零。
+        let head = &buffer.as_mut_slice()[4..8];
+        println!(
+            "audio: 1kHz at {}Hz stereo 16-bit, frame 1 {:02x?}, BCLK=GPIO4 WS=GPIO5 DOUT=GPIO6 SD_MODE=GPIO7",
+            SAMPLE_RATE_HZ, head
+        );
 
-        let (tx, buffer) = match state {
-            State::Playing(transfer) => {
-                if !transfer.is_done() {
-                    self.state = Some(State::Playing(transfer));
-                    return;
+        let mut played = 0_u32;
+        while played < SEGMENT_LIMIT {
+            match tx.write(buffer) {
+                Ok(transfer) => {
+                    // 时钟已由 `write` 启动,此刻才释放功放。
+                    self.sd_mode.set_high();
+                    let (result, tx_back, buffer_back) = transfer.wait_async().await;
+                    tx = tx_back;
+                    buffer = buffer_back;
+                    played += 1;
+                    if let Err(error) = result {
+                        println!("audio: transfer failed: {:?}", error);
+                        break;
+                    }
+                    if played % REPORT_SEGMENTS == 0 {
+                        println!("audio: {} segment(s) played", played);
+                    }
                 }
-                transfer.stop()
-            }
-            State::Idle(tx, buffer) => (tx, buffer),
-        };
-
-        if self.segments >= SEGMENT_LIMIT {
-            if !self.stopped {
-                // 先关 `SD_MODE`,再让时钟跑完 FIFO,最后停时钟;顺序反了会留下直流偏置。
-                self.sd_mode.set_low();
-                Delay::new().delay_millis(CLOCK_RUNOUT_MILLIS);
-                drop(tx);
-                self.stopped = true;
-                println!(
-                    "audio: {} segment(s) done, amplifier shut down",
-                    self.segments
-                );
-            }
-            return;
-        }
-
-        let mut buffer = buffer;
-        if self.segments == 0 {
-            fill_sine(buffer.as_mut_slice());
-            // 首帧落在正弦零点,取第二帧才能看出数据确实非零。
-            let head = &buffer.as_mut_slice()[4..8];
-            println!(
-                "audio: 1kHz at {}Hz stereo 16-bit, frame 1 {:02x?}, BCLK=GPIO4 WS=GPIO5 DOUT=GPIO6 SD_MODE=GPIO7",
-                SAMPLE_RATE_HZ, head
-            );
-        }
-
-        match tx.write(buffer) {
-            Ok(transfer) => {
-                // 时钟已由 `write` 启动,此刻才释放功放。
-                self.sd_mode.set_high();
-                self.state = Some(State::Playing(transfer));
-                self.segments = self.segments.wrapping_add(1);
-                if self.segments % REPORT_SEGMENTS == 0 {
-                    println!("audio: {} segment(s) played", self.segments);
-                }
-            }
-            Err((error, tx, buffer)) => {
-                if !self.failed {
+                Err((error, tx_back, _buffer_back)) => {
                     println!("audio: write failed: {:?}", error);
-                    self.failed = true;
+                    tx = tx_back;
+                    break;
                 }
-                self.state = Some(State::Idle(tx, buffer));
             }
         }
+
+        // 先关 `SD_MODE`,再让时钟跑完 FIFO,最后停时钟;顺序反了会留下直流偏置。
+        self.sd_mode.set_low();
+        Timer::after(AsyncDuration::from_millis(CLOCK_RUNOUT_MILLIS as u64)).await;
+        drop(tx);
+        println!("audio: {} segment(s) done, amplifier shut down", played);
     }
 }
 

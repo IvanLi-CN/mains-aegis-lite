@@ -114,7 +114,8 @@ async fn main(spawner: Spawner) {
             .with_data_format(DataFormat::Data16Channel16)
             .with_channels(Channels::STEREO),
     )
-    .expect("I2S0 configuration is static and valid");
+    .expect("I2S0 configuration is static and valid")
+    .into_async();
     // 本板只发不收:`TdmConfig` 两个方向都会申请时钟,接收侧立刻放掉。
     drop(i2s.i2s_rx);
     // `dma_buffers!` 会剥掉对齐包装,这里要的是 `DmaTxBuf::new` 接受的对齐切片。
@@ -415,17 +416,10 @@ async fn boards_task(mut i2c1: I2c<'static, esp_hal::Async>, mut boards: presenc
     }
 }
 
-/// 自检音:按缓冲段推进,播完就退出任务。
+/// 自检音:异步 DMA 播完两段后关断放大器,然后退出任务。
 #[embassy_executor::task]
-async fn audio_task(mut audio: audio::Audio<'static>) {
-    let mut ticker = Ticker::every(AsyncDuration::from_millis(1));
-    loop {
-        audio.poll();
-        if audio.is_finished() {
-            return;
-        }
-        ticker.next().await;
-    }
+async fn audio_task(audio: audio::Audio<'static>) {
+    audio.play().await;
 }
 
 fn presence_name(presence: Presence) -> &'static str {
