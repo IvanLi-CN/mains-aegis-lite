@@ -6,6 +6,10 @@
 //! 实现范围是 `docs/PANEL-STANDALONE.md`:电源板与电池板都不连接时的最大能力,
 //! 以及两块板缺失时的显式占位。音频只做 I²S 变体,见 `docs/AUDIO-VARIANT.md`。
 //!
+//! 运行时是 `esp-rtos` + `embassy-executor`:入口是 `async fn main`,各功能各自是
+//! 任务,靠 `await` 让出而不是靠一个手动推进的主循环。等中断的地方(`CTP_IRQ` 边沿、
+//! I²S 缓冲完成、SPI 与 I²C 事务)一律挂起任务,不空转轮询。
+//!
 //! GPIO 分配取自 `hardware/netlist/DESIGN-panel.md` §1.7,编号只在此处出现一次:
 //! `GPIO15`=`CS`、`GPIO14`=`RES`、`GPIO10`=`DC`、`GPIO11`=`MOSI`、`GPIO12`=`SCLK`、
 //! `GPIO13`=`BLK`、`GPIO16`=`TP_RESET`、`GPIO17`=`CTP_IRQ`、`GPIO8`/`GPIO9`=`I2C2`、
@@ -27,11 +31,10 @@ mod presence;
 mod thermal;
 mod touch;
 
-use core::cell::Cell;
-use core::future::{pending, Future};
-use core::pin::pin;
-use core::task::{Context, Poll, RawWaker, RawWakerVTable, Waker};
-
+use embassy_executor::Spawner;
+use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
+use embassy_sync::channel::Channel;
+use embassy_time::{Duration as AsyncDuration, Ticker, Timer};
 use embedded_graphics_core::pixelcolor::Rgb565;
 use esp_backtrace as _;
 use esp_hal::clock::CpuClock;
@@ -40,22 +43,22 @@ use esp_hal::dma::DmaTxBuf;
 use esp_hal::gpio::{Input, InputConfig, Level, Output, OutputConfig, Pull};
 use esp_hal::i2c::master::{Config as I2cConfig, I2c, SoftwareTimeout};
 use esp_hal::i2s::master::{Channels, DataFormat, I2s, TdmConfig};
-use esp_hal::main;
 use esp_hal::spi::master::Spi;
 use esp_hal::time::{Duration, Instant, Rate};
+use esp_hal::timer::timg::TimerGroup;
 use esp_hal::tsens::{Config as TsensConfig, TemperatureSensor};
 use esp_println::println;
 
 use crate::presence::Presence;
 
-/// 主循环节拍。测速靠 1kHz 采样计数边沿,触摸由 IRQ 门控,两者都够用。
-const TICK_MILLIS: u32 = 1;
-
-/// 风扇策略周期。
-const FAN_TICKS: u32 = 100;
-
-/// 测速上报周期。
-const TACH_REPORT_TICKS: u32 = 1_000;
+/// 寄存器与报文区共用的 I²C 配置:100kHz + 按字节的软件超时。
+///
+/// 器件缺失时地址 NACK 立刻返回,不需要额外保护;但 FFC 半插或总线被外部拉死时
+/// SDA/SCL 会停在中间状态,而 ESP32-S3 的硬件总线超时默认关闭,传输会在那儿
+/// 一直自旋。按字节限时把这类访问变成错误返回,任务照常继续。
+fn i2c_config() -> I2cConfig {
+    I2cConfig::default().with_software_timeout(SoftwareTimeout::PerByte(Duration::from_millis(1)))
+}
 
 /// 点击切换的整屏颜色。第一项是上电初始色。
 const PALETTE: [(Rgb565, &str); 5] = [
@@ -73,42 +76,31 @@ const TOUCH_BOOT_MILLIS: u32 = 150;
 const TOUCH_PROBE_ATTEMPTS: u32 = 4;
 const TOUCH_RETRY_MILLIS: u32 = 100;
 
-/// 两条 I²C 总线共用的配置:100kHz + 按字节的软件超时。
-///
-/// 器件缺失时地址 NACK 立刻返回,不需要额外保护;但 FFC 半插或总线被外部拉死时
-/// SDA/SCL 会停在中间状态,而 ESP32-S3 的硬件总线超时默认关闭,传输会在那儿
-/// 一直自旋。按字节限时把这类访问变成错误返回,主循环照常继续。
-fn i2c_config() -> I2cConfig {
-    I2cConfig::default().with_software_timeout(SoftwareTimeout::PerByte(Duration::from_millis(1)))
-}
+/// 触摸任务与屏任务之间的颜色槽。容量 1:连点时只保留最新一色,不排队闪回。
+static COLOR: Channel<CriticalSectionRawMutex, usize, 1> = Channel::new();
 
-/// 空 waker:触摸任务由主循环每 1ms 推一次,事件靠硬件锁存而不是靠唤醒。
-fn noop_waker() -> Waker {
-    const VTABLE: RawWakerVTable = RawWakerVTable::new(
-        |_| RawWaker::new(core::ptr::null(), &VTABLE),
-        |_| {},
-        |_| {},
-        |_| {},
-    );
-    // SAFETY:`RawWaker` 只带一个空指针,四个操作都不解引用,满足契约。
-    unsafe { Waker::from_raw(RawWaker::new(core::ptr::null(), &VTABLE)) }
-}
+/// 测速采样周期。`FAN_TACH` 是开集电极输出,按固定节拍采样数边沿。
+const TACH_TICK_MILLIS: u64 = 1;
 
-/// 把启动阶段几个立即完成的异步调用跑完。
-fn block_on<F: Future>(fut: F) -> F::Output {
-    let waker = noop_waker();
-    let mut cx = Context::from_waker(&waker);
-    let mut fut = pin!(fut);
-    loop {
-        if let Poll::Ready(value) = fut.as_mut().poll(&mut cx) {
-            return value;
-        }
-    }
-}
+/// 风扇策略与状态上报周期,以测速节拍为单位。
+const FAN_UPDATE_TICKS: u32 = 100;
+const STATUS_REPORT_TICKS: u32 = 1_000;
 
-#[main]
-fn main() -> ! {
+/// 外板在場的重探周期与故障退避。
+const BOARDS_PROBE_MILLIS: u64 = 5_000;
+const BOARDS_RETRY_MILLIS: u64 = 500;
+const BOARDS_ERROR_THRESHOLD: u32 = 3;
+/// 每这么多次探测打一行计数,证明重探在跑。
+const BOARDS_REPORT_PROBES: u32 = 12;
+
+#[esp_rtos::main]
+async fn main(spawner: Spawner) {
     let peripherals = esp_hal::init(esp_hal::Config::default().with_cpu_clock(CpuClock::max()));
+
+    // 调度器要一个定时器源;`TimerGroup` 的 `TIMG0` 不被别处占用。
+    let timer_group = TimerGroup::new(peripherals.TIMG0);
+    esp_rtos::start(timer_group.timer0);
+
     let delay = Delay::new();
 
     // 1. 音频安全态先建立:`SD_MODE`(`GPIO7`)拉低,`GPIO6` 交给 I²S 外设输出静音位流。
@@ -136,21 +128,22 @@ fn main() -> ! {
         .build();
     let audio_buffer = DmaTxBuf::new(audio_descriptors, audio_buffer)
         .expect("chime buffer is a whole number of DMA chunks");
-    let mut audio = audio::Audio::new(audio_tx, sd_mode, audio_buffer);
+    let audio = audio::Audio::new(audio_tx, sd_mode, audio_buffer);
 
     // 2. 背光默认关断。
     let mut backlight = Output::new(peripherals.GPIO13, Level::High, OutputConfig::default());
     // `FAN_EN` 上电已由 10kΩ 上拉使能,固件接管后保持使能。
-    let mut fan_enable = Output::new(peripherals.GPIO36, Level::High, OutputConfig::default());
+    let fan_enable = Output::new(peripherals.GPIO36, Level::High, OutputConfig::default());
 
     // 3. 过 `CS`/`RES`/`TP_RESET` 的上电毛刺窗口,见 `docs/DISPLAY-TOUCH.md` §四。
     delay.delay_micros(pinmap::POWER_ON_GLITCH_MICROS);
 
-    // 4. 屏:SPI2 + 直连 `CS`/`DC`/`RES`。
+    // 4. 屏:SPI2 + 直连 `CS`/`DC`/`RES`,转异步后填充由 DMA/中断推进。
     let spi = Spi::new(peripherals.SPI2, display::Display::spi_config())
         .expect("SPI2 configuration is static and valid")
         .with_sck(peripherals.GPIO12)
-        .with_mosi(peripherals.GPIO11);
+        .with_mosi(peripherals.GPIO11)
+        .into_async();
     let mut display = display::Display::new(
         spi,
         Output::new(peripherals.GPIO10, Level::Low, OutputConfig::default()),
@@ -158,7 +151,7 @@ fn main() -> ! {
         Output::new(peripherals.GPIO14, Level::Low, OutputConfig::default()),
     );
     let init_started = Instant::now();
-    let display_ready = match display.init() {
+    let display_ready = match display.init().await {
         Ok(()) => true,
         Err(_) => {
             println!("display: GC9307 init failed");
@@ -169,7 +162,7 @@ fn main() -> ! {
     if display_ready {
         // 找屏阶段先填白:屏亮与不亮因此一眼可分,不用看黑底上的暗纹。
         let fill_started = Instant::now();
-        let _ = display.fill(Rgb565::new(31, 63, 31));
+        let _ = display.fill(Rgb565::new(31, 63, 31)).await;
         println!("display: white fill in {:?}", fill_started.elapsed());
     }
 
@@ -182,11 +175,6 @@ fn main() -> ! {
     let mut touch_reset = Output::new(peripherals.GPIO16, Level::Low, OutputConfig::default());
     delay.delay_millis(30);
     touch_reset.set_high();
-    let touch_irq = Input::new(
-        peripherals.GPIO17,
-        InputConfig::default().with_pull(Pull::Up),
-    );
-
     delay.delay_millis(TOUCH_BOOT_MILLIS);
     // 只绑定一次,保证这条线在整个运行期都是推挽高电平。
     let _touch_reset = touch_reset;
@@ -197,19 +185,18 @@ fn main() -> ! {
         .with_scl(peripherals.GPIO9)
         .into_async();
 
-    let mut touch_irq = touch_irq;
     let mut candidate = touch::Touch::new(i2c2, display::panel_size());
-    // 控制器不在場时不保留句柄:主循环因此既不会读这条总线,也不会把缺失当成
+    // 控制器不在場时不保留句柄:触摸任务因此既不会读这条总线,也不会把缺失当成
     // 「一直没触摸」。模组要接上必须重新上电,本阶段不做热插拔重探。
     //
     // 单次 NACK 不等于器件不在:手册 `Tron` 是复位后重初始化 100ms 的下限,实际
     // 可能更久,所以按固定间隔重试,并在日志里记下第几次应答。
     let mut touch = None;
     for attempt in 1..=TOUCH_PROBE_ATTEMPTS {
-        match block_on(candidate.probe()) {
+        match candidate.probe().await {
             Ok(()) => {
                 println!("touch: CST816D answered on attempt {}", attempt);
-                match block_on(candidate.configure()) {
+                match candidate.configure().await {
                     Ok(()) => println!("touch: mode registers written"),
                     Err(error) => println!("touch: mode register write failed: {:?}", error),
                 }
@@ -238,18 +225,19 @@ fn main() -> ! {
     let mut i2c1 = I2c::new(peripherals.I2C1, i2c_config())
         .expect("I2C1 configuration is static and valid")
         .with_sda(peripherals.GPIO48)
-        .with_scl(peripherals.GPIO47);
+        .with_scl(peripherals.GPIO47)
+        .into_async();
 
     let mut eeprom_head = [0_u8; 2];
-    let eeprom_read = eeprom::read(&mut i2c1, 0x0000, &mut eeprom_head);
+    let eeprom_read = eeprom::read(&mut i2c1, 0x0000, &mut eeprom_head).await;
     let eeprom_present = eeprom_read.is_ok();
     match eeprom_read {
         Ok(()) => println!("eeprom 0x50: head {:02x?}", eeprom_head),
         Err(error) => println!("eeprom 0x50: read failed: {:?}", error),
     }
-    // 两块外板经 I²C1 探测:缓存状态,按周期重探(见 presence.rs)。
-    let mut boards =
-        presence::Tracker::new(&mut i2c1, pinmap::INA226_ADDRESS, presence::BMS_ADDRESS);
+    // 两块外板经 I²C1 探测:缓存状态,由 `boards_task` 按周期重探。
+    let boards =
+        presence::Tracker::new(&mut i2c1, pinmap::INA226_ADDRESS, presence::BMS_ADDRESS).await;
 
     // 7. 其余只读输入:两条 FFC 链路与输出口状态。方向固定为输入,不驱动。
     let _chrg_ok = Input::new(peripherals.GPIO18, InputConfig::default());
@@ -259,12 +247,12 @@ fn main() -> ! {
     let usb2_stat = Input::new(peripherals.GPIO41, InputConfig::default());
 
     // 8. 风扇与测速。
-    let mut tach = fan::Tach::new(Input::new(
+    let tach = fan::Tach::new(Input::new(
         peripherals.GPIO35,
         InputConfig::default().with_pull(Pull::Up),
     ));
-    let mut fan_policy = fan::Policy::new();
-    let mut thermal = thermal::Thermal::new(
+    let fan_policy = fan::Policy::new();
+    let thermal = thermal::Thermal::new(
         TemperatureSensor::new(peripherals.TSENS, TsensConfig::default())
             .expect("TSENS configuration is static and valid"),
     );
@@ -281,66 +269,88 @@ fn main() -> ! {
         presence_name(boards.bms())
     );
 
-    // 9. 音频自检音有限段播完即停;背光常亮,整屏颜色由点击切换。
-    audio.poll();
+    // 9. 背光常亮,整屏颜色由点击切换。
     backlight.set_low();
-    let pending_color: Cell<Option<usize>> = Cell::new(None);
 
     // 触摸任务:等 `CTP_IRQ` 下降沿(GPIO 中断锁存,不会漏边沿),再异步读报文。
     // 接触边沿由 crate 的 `TouchState` 判定,一次按下只切一次颜色。
-    let mut touch_task = pin!(async {
-        // 换色只登记,不在这个任务里做:整屏填充要 55ms,而填充期间 IRQ 监听是开着的,
-        // 抬手边沿靠中断锁存,不会因为慢动作丢失。
-        let mut color_index = 0_usize;
-        loop {
-            match touch.as_mut() {
-                Some(device) => {
-                    touch_irq.wait_for_falling_edge().await;
-                    if let Some(reading) = device.read().await {
-                        if reading.pressed {
-                            color_index = (color_index + 1) % PALETTE.len();
-                            pending_color.set(Some(color_index));
-                            match reading.point {
-                                Some((x, y)) => println!(
-                                    "tap: x={} y={} color={}",
-                                    x, y, PALETTE[color_index].1
-                                ),
-                                None => println!("tap: color={}", PALETTE[color_index].1),
-                            }
-                        }
-                    }
-                }
-                None => pending::<()>().await,
-            }
-        }
-    });
-    let waker = noop_waker();
-    let mut cx = Context::from_waker(&waker);
+    if let Some(device) = touch {
+        let irq = Input::new(
+            peripherals.GPIO17,
+            InputConfig::default().with_pull(Pull::Up),
+        );
+        spawner.spawn(touch_task(device, irq).expect("one touch task"));
+    }
 
+    // 屏任务只做换色:填充是异步 SPI,期间触摸任务照常等边沿。
+    if display_ready {
+        spawner.spawn(display_task(display).expect("one display task"));
+    }
+
+    spawner.spawn(
+        status_task(tach, fan_policy, thermal, fan_enable, usb2_stat).expect("one status task"),
+    );
+    spawner.spawn(boards_task(i2c1, boards).expect("one boards task"));
+    spawner.spawn(audio_task(audio).expect("one audio task"));
+}
+
+/// 触摸:`CTP_IRQ` 下降沿 → 异步读报文 → 按下就换色。
+#[embassy_executor::task]
+async fn touch_task(mut device: touch::Touch<'static>, mut irq: Input<'static>) {
+    let mut color_index = 0_usize;
+    loop {
+        irq.wait_for_falling_edge().await;
+        let Some(reading) = device.read().await else {
+            continue;
+        };
+        if !reading.pressed {
+            continue;
+        }
+        color_index = (color_index + 1) % PALETTE.len();
+        match reading.point {
+            Some((x, y)) => println!("tap: x={} y={} color={}", x, y, PALETTE[color_index].1),
+            None => println!("tap: color={}", PALETTE[color_index].1),
+        }
+        // 限量 1:连点时后一次覆盖前一次,屏只会追到最新颜色,不会排队闪回。
+        COLOR.try_send(color_index).ok();
+    }
+}
+
+/// 屏:收到新颜色就整屏填充。
+#[embassy_executor::task]
+async fn display_task(mut display: display::Display<'static>) {
+    loop {
+        let index = COLOR.receive().await;
+        if display.fill(PALETTE[index].0).await.is_err() {
+            println!("display: fill failed");
+        }
+    }
+}
+
+/// 风扇策略、测速与输出口状态。
+#[embassy_executor::task]
+async fn status_task(
+    mut tach: fan::Tach<'static>,
+    mut policy: fan::Policy,
+    mut thermal: thermal::Thermal<'static>,
+    mut fan_enable: Output<'static>,
+    usb2_stat: Input<'static>,
+) {
+    let mut ticker = Ticker::every(AsyncDuration::from_millis(TACH_TICK_MILLIS));
     let mut ticks: u32 = 0;
     let mut tach_total: u32 = 0;
     let mut die_celsius: f32 = 0.0;
-    let mut usb2_stat_high = usb2_stat.is_high();
-    println!("usb2: stat={}", level_text(usb2_stat_high));
+    let mut usb2_high = usb2_stat.is_high();
+    println!("usb2: stat={}", level_text(usb2_high));
 
     loop {
-        delay.delay_millis(TICK_MILLIS);
+        ticker.next().await;
         ticks = ticks.wrapping_add(1);
-
         tach.poll();
-        audio.poll();
 
-        // 每 1ms 推进一次触摸任务:无事件时立即返回,有事件时完成读取。
-        let _ = touch_task.as_mut().poll(&mut cx);
-        if let Some(index) = pending_color.take() {
-            if display_ready {
-                let _ = display.fill(PALETTE[index].0);
-            }
-        }
-
-        if ticks % FAN_TICKS == 0 {
+        if ticks % FAN_UPDATE_TICKS == 0 {
             die_celsius = thermal.read();
-            let enabled = fan_policy.update(Some(die_celsius), false, false);
+            let enabled = policy.update(Some(die_celsius), false, false);
             if enabled {
                 fan_enable.set_high();
             } else {
@@ -348,41 +358,52 @@ fn main() -> ! {
             }
         }
 
-        // 外板在場:到点重探,状态翻转才打印。
-        if let Some((power, bms)) = boards.tick(&mut i2c1, ticks.wrapping_mul(TICK_MILLIS)) {
+        if ticks % STATUS_REPORT_TICKS == 0 {
+            let pulses = tach.take_pulses();
+            tach_total = tach_total.wrapping_add(pulses);
+            let high = usb2_stat.is_high();
+            println!(
+                "fan: tach_edges={} total={} enabled={} die_c={:.1} calibrated={} usb2_stat={}",
+                pulses,
+                tach_total,
+                policy.enabled(),
+                die_celsius,
+                thermal.is_calibrated(),
+                level_text(high)
+            );
+            if high != usb2_high {
+                println!(
+                    "usb2: stat {} -> {}",
+                    level_text(usb2_high),
+                    level_text(high)
+                );
+                usb2_high = high;
+            }
+        }
+    }
+}
+
+/// 外板在場:定时重探;总线错误累计到阈值就缩短间隔,状态翻转才打印。
+#[embassy_executor::task]
+async fn boards_task(mut i2c1: I2c<'static, esp_hal::Async>, mut boards: presence::Tracker) {
+    let mut probes: u32 = 0;
+    loop {
+        let wait = if boards.errors() >= BOARDS_ERROR_THRESHOLD {
+            BOARDS_RETRY_MILLIS
+        } else {
+            BOARDS_PROBE_MILLIS
+        };
+        Timer::after(AsyncDuration::from_millis(wait)).await;
+
+        probes = probes.wrapping_add(1);
+        if let Some((power, bms)) = boards.probe_now(&mut i2c1).await {
             println!(
                 "panel: power_board={} bms={}",
                 presence_name(power),
                 presence_name(bms)
             );
         }
-
-        // `HUSB305` 的 `STAT` 只在变化时打印;1s 汇总里也带一份。
-        if ticks % TACH_REPORT_TICKS == 0 {
-            let pulses = tach.take_pulses();
-            tach_total = tach_total.wrapping_add(pulses);
-            let stat_high = usb2_stat.is_high();
-            println!(
-                "fan: tach_edges={} total={} enabled={} die_c={:.1} calibrated={} usb2_stat={}",
-                pulses,
-                tach_total,
-                fan_policy.enabled(),
-                die_celsius,
-                thermal.is_calibrated(),
-                level_text(stat_high)
-            );
-            if stat_high != usb2_stat_high {
-                println!(
-                    "usb2: stat {} -> {}",
-                    level_text(usb2_stat_high),
-                    level_text(stat_high)
-                );
-                usb2_stat_high = stat_high;
-            }
-        }
-
-        // 每分钟一份在場探测计数,证明重探在跑而不是只在启动时探过一次。
-        if ticks % 60_000 == 0 {
+        if probes % BOARDS_REPORT_PROBES == 0 {
             println!(
                 "boards: power_board={} bms={} probes={} errors={}",
                 presence_name(boards.power()),
@@ -394,11 +415,16 @@ fn main() -> ! {
     }
 }
 
-fn level_text(high: bool) -> &'static str {
-    if high {
-        "high"
-    } else {
-        "low"
+/// 自检音:按缓冲段推进,播完就退出任务。
+#[embassy_executor::task]
+async fn audio_task(mut audio: audio::Audio<'static>) {
+    let mut ticker = Ticker::every(AsyncDuration::from_millis(1));
+    loop {
+        audio.poll();
+        if audio.is_finished() {
+            return;
+        }
+        ticker.next().await;
     }
 }
 
@@ -406,5 +432,13 @@ fn presence_name(presence: Presence) -> &'static str {
     match presence {
         Presence::Present => "present",
         Presence::Absent => "absent",
+    }
+}
+
+fn level_text(high: bool) -> &'static str {
+    if high {
+        "high"
+    } else {
+        "low"
     }
 }

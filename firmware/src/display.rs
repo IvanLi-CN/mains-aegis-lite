@@ -8,13 +8,15 @@ use core::future::{ready, Future};
 
 use embedded_graphics_core::pixelcolor::Rgb565;
 use embedded_hal::digital::{ErrorType as PinErrorType, OutputPin};
-use embedded_hal::spi::{ErrorType, Operation, SpiBus, SpiDevice};
+use embedded_hal_async::spi::{
+    ErrorType as AsyncErrorType, Operation, SpiDevice as AsyncSpiDevice,
+};
 use esp_hal::delay::Delay;
 use esp_hal::gpio::Output;
-use esp_hal::spi::master::{Config as SpiConfig, Spi};
+use esp_hal::spi::master::{Address, Command, Config as SpiConfig, DataMode, Spi};
 use esp_hal::spi::Mode;
 use esp_hal::time::Rate;
-use esp_hal::Blocking;
+use esp_hal::Async;
 use gc9307_async::{Config as PanelConfig, Timer as PanelTimer, GC9307C};
 
 /// 屏 SPI 时钟。20MHz 是保守档,40MHz 未启用,见 `docs/DISPLAY-TOUCH.md` §2.2。
@@ -29,14 +31,14 @@ pub fn panel_size() -> (u16, u16) {
 }
 
 pub struct Display<'d> {
-    spi: Spi<'d, Blocking>,
+    spi: Spi<'d, Async>,
     dc: Output<'d>,
     cs: Output<'d>,
     rst: Output<'d>,
 }
 
 impl<'d> Display<'d> {
-    pub fn new(spi: Spi<'d, Blocking>, dc: Output<'d>, cs: Output<'d>, rst: Output<'d>) -> Self {
+    pub fn new(spi: Spi<'d, Async>, dc: Output<'d>, cs: Output<'d>, rst: Output<'d>) -> Self {
         Self { spi, dc, cs, rst }
     }
 
@@ -48,7 +50,7 @@ impl<'d> Display<'d> {
     }
 
     /// 复位并初始化控制器。调用前 `CS`/`RES` 的上电毛刺必须已经过去。
-    pub fn init(&mut self) -> Result<(), DriverError> {
+    pub async fn init(&mut self) -> Result<(), DriverError> {
         let mut buffer = [0_u8; gc9307_async::BUF_SIZE];
         let mut driver = GC9307C::<_, DcPin<'_, '_>, RstPin<'_, '_>, DelayTimer>::new(
             PanelConfig::default(),
@@ -60,11 +62,11 @@ impl<'d> Display<'d> {
             RstPin(&mut self.rst),
             &mut buffer,
         );
-        driver.init()
+        driver.init().await
     }
 
     /// 整屏填色。用作 SPI 数据通路与地址窗口的自检图案。
-    pub fn fill(&mut self, color: Rgb565) -> Result<(), DriverError> {
+    pub async fn fill(&mut self, color: Rgb565) -> Result<(), DriverError> {
         let mut buffer = [0_u8; gc9307_async::BUF_SIZE];
         let mut driver = GC9307C::<_, DcPin<'_, '_>, RstPin<'_, '_>, DelayTimer>::new(
             PanelConfig::default(),
@@ -76,34 +78,49 @@ impl<'d> Display<'d> {
             RstPin(&mut self.rst),
             &mut buffer,
         );
-        driver.fill_color(color)
+        driver.fill_color(color).await
     }
 }
 
 /// 片选由本包装按事务拉低,驱动本身不拥有 `CS`。
 struct SpiCs<'a, 'd> {
-    bus: &'a mut Spi<'d, Blocking>,
+    bus: &'a mut Spi<'d, Async>,
     cs: &'a mut Output<'d>,
 }
 
-impl ErrorType for SpiCs<'_, '_> {
+impl AsyncErrorType for SpiCs<'_, '_> {
     type Error = esp_hal::spi::Error;
 }
 
-impl SpiDevice<u8> for SpiCs<'_, '_> {
-    fn transaction(&mut self, operations: &mut [Operation<'_, u8>]) -> Result<(), Self::Error> {
+impl AsyncSpiDevice<u8> for SpiCs<'_, '_> {
+    async fn transaction(
+        &mut self,
+        operations: &mut [Operation<'_, u8>],
+    ) -> Result<(), Self::Error> {
         self.cs.set_low();
 
+        // 屏只写不读:数据相就是纯写,命令与数据由 `DC` 区分,SPI 上不带地址相。
+        // 超过 FIFO 的块由 HAL 切成多次写,期间 `CS` 保持低电平。
         let mut result = Ok(());
         for operation in operations.iter_mut() {
             result = match operation {
-                Operation::Read(buffer) => SpiBus::read(&mut *self.bus, buffer),
-                Operation::Write(buffer) => SpiBus::write(&mut *self.bus, buffer),
-                Operation::Transfer(read, write) => SpiBus::transfer(&mut *self.bus, read, write),
-                Operation::TransferInPlace(buffer) => {
-                    SpiBus::transfer_in_place(&mut *self.bus, buffer)
+                Operation::Write(buffer) => {
+                    self.bus
+                        .half_duplex_write_async(
+                            DataMode::Single,
+                            Command::None,
+                            Address::None,
+                            0,
+                            buffer,
+                        )
+                        .await
                 }
-                _ => Ok(()),
+                Operation::DelayNs(nanoseconds) => {
+                    Delay::new().delay_nanos(*nanoseconds);
+                    Ok(())
+                }
+                // 驱动不会读屏;真出现读操作,宁可报错也不要静默跳过。
+                _ => Err(esp_hal::spi::Error::Unsupported),
             };
             if result.is_err() {
                 break;

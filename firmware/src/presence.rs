@@ -4,7 +4,7 @@
 //! 不直接依赖芯片应答。判定手段只有 `I2C1` 探测;结果缓存,并按周期重探,坏总线不会
 //! 被误当成"板不在"。
 
-use embedded_hal::i2c::I2c;
+use embedded_hal_async::i2c::I2c;
 use esp_hal::i2c::master::{AcknowledgeCheckFailedReason, Error};
 
 /// 电池保护板计量 IC 的 7 位从地址。
@@ -12,15 +12,6 @@ use esp_hal::i2c::master::{AcknowledgeCheckFailedReason, Error};
 /// TI 技术参考手册把它写作 `Device SMBus Address` 默认 `0x16`,那是含读写位的 8 位
 /// 形式(`0x16` 写 / `0x17` 读),7 位地址是 `0x0B`。出处见 `firmware/docs/DEVICE-FACTS.md`。
 pub const BMS_ADDRESS: u8 = 0x0B;
-
-/// 常规重探周期。两块板都不接时这是唯一代价,每 5s 两次探测。
-const PROBE_MILLIS: u32 = 5_000;
-
-/// 连续总线错误达到这个数就提前重探,不必等满一个周期。
-const ERROR_THRESHOLD: u32 = 3;
-
-/// 提前重探的最小间隔,避免总线持续故障时打成忙等。
-const RETRY_MILLIS: u32 = 500;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Presence {
@@ -31,9 +22,9 @@ pub enum Presence {
 }
 
 /// 单次事务:地址 ACK 即在場。地址 NACK 是"不在",其余错误是总线故障,两者必须分开。
-fn probe_once(bus: &mut impl I2c<Error = Error>, address: u8) -> Result<Presence, Error> {
+async fn probe_once(bus: &mut impl I2c<Error = Error>, address: u8) -> Result<Presence, Error> {
     let mut value = [0_u8; 1];
-    match bus.write_read(address, &[0x00], &mut value) {
+    match bus.write_read(address, &[0x00], &mut value).await {
         Ok(()) => Ok(Presence::Present),
         Err(Error::AcknowledgeCheckFailed(reason)) => match reason {
             AcknowledgeCheckFailedReason::Address => Ok(Presence::Absent),
@@ -49,9 +40,9 @@ fn probe_once(bus: &mut impl I2c<Error = Error>, address: u8) -> Result<Presence
 /// 紧跟着的第一条 `write_read` 会把上一次的 ACK 当成自己的结果:对不存在的 `0x40`、
 /// `0x0B` 都读出 `Ok`。同地址再探立刻变成 NACK。这个假 ACK 只往"在場"方向错,所以
 /// 只对 `Present` 做二次确认;`Absent` 直接采信,一次多花一条事务。
-fn probe(bus: &mut impl I2c<Error = Error>, address: u8) -> Result<Presence, Error> {
-    match probe_once(bus, address)? {
-        Presence::Present => probe_once(bus, address),
+async fn probe(bus: &mut impl I2c<Error = Error>, address: u8) -> Result<Presence, Error> {
+    match probe_once(bus, address).await? {
+        Presence::Present => probe_once(bus, address).await,
         Presence::Absent => Ok(Presence::Absent),
     }
 }
@@ -64,12 +55,15 @@ pub struct Tracker {
     bms: Presence,
     probes: u32,
     errors: u32,
-    last_probe: u32,
 }
 
 impl Tracker {
-    /// 上电先探一次,随后由 [`Tracker::tick`] 维持。
-    pub fn new(bus: &mut impl I2c<Error = Error>, power_address: u8, bms_address: u8) -> Self {
+    /// 上电先探一次,随后由调用方按自己的节奏调 [`Tracker::probe_now`]。
+    pub async fn new(
+        bus: &mut impl I2c<Error = Error>,
+        power_address: u8,
+        bms_address: u8,
+    ) -> Self {
         let mut tracker = Self {
             power_address,
             bms_address,
@@ -77,9 +71,8 @@ impl Tracker {
             bms: Presence::Absent,
             probes: 0,
             errors: 0,
-            last_probe: 0,
         };
-        let _ = tracker.run(bus);
+        let _ = tracker.run(bus).await;
         tracker
     }
 
@@ -100,13 +93,13 @@ impl Tracker {
     }
 
     /// 跑一轮探测,返回原始结果供调用方上报;状态只在拿到确定结果时改写。
-    fn run(
+    async fn run(
         &mut self,
         bus: &mut impl I2c<Error = Error>,
     ) -> (Result<Presence, Error>, Result<Presence, Error>) {
         self.probes += 1;
-        let power = probe(bus, self.power_address);
-        let bms = probe(bus, self.bms_address);
+        let power = probe(bus, self.power_address).await;
+        let bms = probe(bus, self.bms_address).await;
         // 总线故障时不改写状态:读不到与不在板是两件事,后者才允许翻转。
         if let Ok(state) = power {
             self.power = state;
@@ -122,21 +115,15 @@ impl Tracker {
         (power, bms)
     }
 
-    /// 到点就重探。返回 `Some` 表示状态发生了变化,调用方负责打印。
-    pub fn tick(
+    /// 重新探一轮。返回 `Some` 表示状态发生了变化,调用方负责上报。
+    ///
+    /// 节奏由调用方决定:定时重探属于调度策略,不该埋在状态机里。
+    pub async fn probe_now(
         &mut self,
         bus: &mut impl I2c<Error = Error>,
-        now_millis: u32,
     ) -> Option<(Presence, Presence)> {
-        let since = now_millis.wrapping_sub(self.last_probe);
-        let due =
-            since >= PROBE_MILLIS || (self.errors >= ERROR_THRESHOLD && since >= RETRY_MILLIS);
-        if !due {
-            return None;
-        }
-        self.last_probe = now_millis;
         let before = (self.power, self.bms);
-        let _ = self.run(bus);
+        let _ = self.run(bus).await;
         if before == (self.power, self.bms) {
             None
         } else {

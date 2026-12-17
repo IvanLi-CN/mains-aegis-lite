@@ -60,6 +60,11 @@ impl<'d> Audio<'d> {
         }
     }
 
+    /// 自检音是否已经播完并关断。
+    pub fn is_finished(&self) -> bool {
+        self.state.is_none()
+    }
+
     /// 续播下一段,或者播满 `SEGMENT_LIMIT` 段后按手册顺序停播。每次调用只占用
     /// 一个缓冲段的时长,主循环的风扇、测速与触摸照常运行。
     pub fn poll(&mut self) {

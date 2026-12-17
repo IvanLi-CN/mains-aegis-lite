@@ -89,6 +89,20 @@
 
 这些是单板阶段就必须写对的约束，错误会在集成阶段才暴露。
 
+### 4.0 运行时
+
+固件跑在 **`esp-rtos` + `embassy-executor`** 上，入口是 `#[esp_rtos::main] async fn main`。每条功能各是一个任务，等中断的地方一律挂起而不是轮询：
+
+| 任务 | 等待对象 | 总线模式 |
+|---|---|---|
+| `touch_task` | `CTP_IRQ` 下降沿（GPIO 中断锁存） | `I2C2` 异步 |
+| `display_task` | 颜色槽 | `SPI2` 异步（`half_duplex_write_async`） |
+| `status_task` | 1ms 定时节拍 | 纯 GPIO |
+| `boards_task` | 5s 定时器 | `I2C1` 异步 |
+| `audio_task` | 1ms 节拍，自检音播完即退出 | `I2S` 仍为阻塞 DMA，见下方注 |
+
+三条总线全部是 `Async` 驱动器：`SPI2`、`I2C1`、`I2C2` 都经 `into_async()`，源码里不再存在 `Blocking` 模式的 SPI/I²C 句柄。注：`esp-hal` 的 `half_duplex_write_async` 对小于 FIFO 的写仍会走一次阻塞写入，那只是几条寄存器命令（微秒级），大块帧数据走中断驱动的异步路径。
+
 ### 4.1 风扇控制策略
 
 采用简化实现，不引入温度曲线与多级调速：
