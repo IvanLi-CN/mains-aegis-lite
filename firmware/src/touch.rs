@@ -42,6 +42,17 @@ impl<'d> Touch<'d> {
         self.device.probe()
     }
 
+    /// 写 CST816D 的四个模式寄存器;crate 只做报文解析,初始化归固件。
+    ///
+    /// 取值与厂商库 `max22-/cst816d` 的 `begin()` 一致:`0xFE=0x01` 禁止自动睡眠,
+    /// `0xFA=0x41` 点触模式,`0xED=0x01` 中断脉冲宽度 1ms,`0xEE=0x01` 正常扫描周期。
+    pub fn configure(&mut self) -> Result<(), I2cError> {
+        for (register, value) in [(0xFE_u8, 0x01_u8), (0xFA, 0x41), (0xED, 0x01), (0xEE, 0x01)] {
+            self.device.write_register(register, value)?;
+        }
+        Ok(())
+    }
+
     /// 只在 `CTP_IRQ` 拉低时读一次总线;同一有效窗口只返回一次,避免幽灵按键。
     pub fn poll(&mut self) -> Option<Reading> {
         let irq_active = self.irq.is_low();

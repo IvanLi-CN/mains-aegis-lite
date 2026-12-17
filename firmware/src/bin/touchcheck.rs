@@ -55,10 +55,10 @@ fn main() -> ! {
         Level::Low,
         OutputConfig::default(),
     );
-    delay.delay_millis(200);
+    delay.delay_millis(100);
     touch_reset.set_high();
     let _ = TP_RESET;
-    delay.delay_millis(200);
+    delay.delay_millis(100);
 
     // `CTP_IRQ` 只作输入;空闲被上拉为高。
     let irq = Input::new(
@@ -175,6 +175,33 @@ fn main() -> ! {
                 }
             }
         }
-        delay.delay_millis(100);
+        delay.delay_millis(5);
+        if start.elapsed().as_millis() >= next_alive {
+            next_alive += 30_000;
+            println!(
+                "poll: alive {}s edges={} last={:?} irq={}",
+                start.elapsed().as_millis() / 1000,
+                edges,
+                last,
+                level_text(now_irq)
+            );
+        }
+    }
+    println!("poll: done, edges={}", edges);
+
+    // 定论后的静态核对:读一次报文区与 0xFA,把当前状态留在日志里。
+    let mut header = [0_u8; 7];
+    if bus.write_read(ADDRESS, &[0x00], &mut header).is_ok() {
+        println!(
+            "final: status=0x{:02x} gesture=0x{:02x} fingers={} raw=({}, {})",
+            header[0],
+            header[1],
+            header[2] & 0x0f,
+            ((header[3] as u16 & 0x0f) << 8) | header[4] as u16,
+            ((header[5] as u16 & 0x0f) << 8) | header[6] as u16
+        );
+    }
+    loop {
+        delay.delay_millis(1_000);
     }
 }

@@ -176,6 +176,10 @@ fn main() -> ! {
         match candidate.probe() {
             Ok(()) => {
                 println!("touch: CST816D answered on attempt {}", attempt);
+                match candidate.configure() {
+                    Ok(()) => println!("touch: mode registers written"),
+                    Err(error) => println!("touch: mode register write failed: {:?}", error),
+                }
                 touch = Some(candidate);
                 break;
             }

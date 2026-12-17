@@ -340,13 +340,13 @@ QFN-56。封装内 4MB Quad SPI flash + 2MB Quad SPI PSRAM。
 | `DC` | 10 | — |
 | `MOSI` | 11 | — |
 | `SCLK` | 12 | — |
-| `CS` | 21（`XTAL_32K_P`） | 10kΩ 排阻上拉 |
+| `CS` | 15（封装第 21 脚，`XTAL_32K_P`） | 10kΩ 排阻上拉 |
 | `RES` | 14 | 10kΩ 排阻下拉 |
 | `BLK` | 13 | 10kΩ 排阻上拉 |
 | `I2C2_SCL` | 9 | 4.7kΩ 排阻上拉 |
 | `I2C2_SDA` | 8 | 4.7kΩ 排阻上拉 |
 | `CTP_IRQ` | 17 | 4.7kΩ 排阻上拉 |
-| `TP_RESET` | 22（`XTAL_32K_N`） | 10kΩ 排阻下拉 |
+| `TP_RESET` | 16（封装第 22 脚，`XTAL_32K_N`） | 10kΩ 排阻下拉 |
 
 背光：`BSS84AKW`（C179347，P 沟道）源 `3V3`、漏接 16P 第 2 触点、栅 `GPIO13`。
 
