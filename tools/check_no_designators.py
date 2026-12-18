@@ -3,7 +3,9 @@
 
 Designators are collected from the imported netlists, which are the only
 files allowed to carry them. Every other tracked Markdown file must identify
-parts by part number, net name and pin number instead.
+parts by part number, net name and pin number instead. Vendor documents and
+extracted texts under docs/datasheets/ are exempt; project-written READMEs
+in that tree are still checked.
 """
 
 from __future__ import annotations
@@ -18,6 +20,11 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 NETLIST_DIR = ROOT / "hardware" / "netlist"
 NETLISTS = ("bms.enet", "power.enet", "panel.enet")
+
+# Vendor documents are imported verbatim, including their own designators in
+# schematic and application figures. README.md allows them to keep that text,
+# but the READMEs written for each folder are project-authored and checked.
+IMPORTED_PREFIXES = ("docs/datasheets/",)
 
 # `SW1` and `SW2` are net names on the power board but designators for the
 # buttons on the other two boards, so the exemption is per file, not global.
@@ -57,6 +64,8 @@ def main() -> int:
         # Imported netlists are JSON, so they never reach this loop; the design
         # documents sit in the same directory and must be checked.
         rel = str(path.relative_to(ROOT))
+        if rel.startswith(IMPORTED_PREFIXES) and path.name != "README.md":
+            continue
         allowed = NET_NAME_ALLOWLIST.get(rel, set())
         if not path.exists():
             continue

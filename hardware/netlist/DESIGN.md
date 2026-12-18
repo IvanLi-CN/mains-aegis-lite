@@ -11,6 +11,17 @@
 
 审查结果见 `REVIEW.md`。全文以**器件型号**与**网络名**作标识。
 
+本目录只存导入的网表与由其推导出的板内设计信息。固件层面的决策与实现基线在仓库根的 `firmware/docs/`：
+
+| 文件 | 内容 |
+|---|---|
+| `firmware/docs/PANEL-STANDALONE.md` | 前面板单板最大实现要求：脱开电源板与电池板后的功能范围、占位边界、公共前提与验收项 |
+| `firmware/docs/AUDIO-VARIANT.md` | 前面板音频变体：固件只做 I²S、`GPIO6` 启动低位约定、开发版同贴结论 |
+| `firmware/docs/DEVICE-FACTS.md` | 前面板器件事实：主控缺省方案、屏 `GC9307`、触摸 `CST816D`、EEPROM `0x50`、I²S 参数与缺口 |
+| `firmware/docs/DISPLAY-TOUCH.md` | 屏模组驱动：`GC9307` 用 `gc9307-async` 0.1.1，`CST816D` 用 `cst816d` 0.1.2（IRQ 下降沿中断、异步 I²C、接触边沿与坐标映射） |
+
+数据手册在仓库根的 `docs/datasheets/`，含来源 URL 与 SHA256。
+
 ## 网表属性的可信范围
 
 `.enet` 里的器件属性取自 EDA 库，**不代表实际物料规格**。本项目的实际物料与库件常不同（例：`VIN` 座实际用10A，库件写 5A）。
@@ -120,7 +131,7 @@
 | 2 | 背光正 | 接 `BSS84AKW` 漏极，源极 `3V3`，栅为 `GPIO13`；该网络只有开关漏极与触点两个成员 |
 | 3 | `DC` | `GPIO10` |
 | 4 | `MOSI` | `GPIO11` |
-| 5 | `CS` | `GPIO21`（`XTAL_32K_P`）；10kΩ 排阻上拉 `3V3` |
+| 5 | `CS` | `GPIO15`（`XTAL_32K_P`）；10kΩ 排阻上拉 `3V3` |
 | 6 | `RES` | `GPIO14`；10kΩ 排阻下拉 `GND` |
 | 7 | `SCLK` | `GPIO12` |
 | 8 | `GND` | |
@@ -128,7 +139,7 @@
 | 10 | `I2C2_SCL` | `GPIO9` + 4.7kΩ 上拉 |
 | 11 | `I2C2_SDA` | `GPIO8` + 4.7kΩ 上拉 |
 | 12 | `CTP_IRQ` | `GPIO17` + 4.7kΩ 上拉 |
-| 13 | `TP_RESET` | `GPIO22`（`XTAL_32K_N`）；10kΩ 排阻下拉 `GND` |
+| 13 | `TP_RESET` | `GPIO16`（`XTAL_32K_N`）；10kΩ 排阻下拉 `GND` |
 | 14 | `GND` | |
 | 15 | 空 | 触点预留 |
 | 16 | 空 | 触点预留 |

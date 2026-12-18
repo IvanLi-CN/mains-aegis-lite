@@ -1,0 +1,26 @@
+{
+  "artifacts": {
+    "pdf": {
+      "path": "esp32-s3-fh4r2.pdf",
+      "sha256": "2d5a7cb7fd559d8d972bd88db32669c0196d23f22d7afaafb0f63d099b589a3f"
+    },
+    "md": {
+      "path": "esp32-s3-fh4r2.md",
+      "sha256": "c0641286b3351569db3b19d79b9a31da4bcc683567311b7d5f47be76c0db4843"
+    }
+  },
+  "generated_at_utc": "2026-12-18T00:00:00+00:00",
+  "generator": {
+    "source_pdf": "https://documentation.espressif.com/esp32-s3_datasheet_en.pdf",
+    "tool": "pdftotext -layout"
+  },
+  "schema": "codex.hardware-doc-ingest.lock.v1",
+  "slug": "esp32-s3-fh4r2",
+  "source": {
+    "doc_type": "datasheet",
+    "part": "ESP32-S3FH4R2",
+    "url": "https://documentation.espressif.com/esp32-s3_datasheet_en.pdf",
+    "vendor": "Espressif",
+    "version": "ESP32-S3 Series Datasheet v2.2"
+  }
+}

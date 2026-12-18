@@ -54,7 +54,7 @@ QFN-56。封装内 4MB Quad SPI flash + 2MB Quad SPI PSRAM。
 | 引脚 | 网络 | 复位值 | 说明 |
 |---|---|---|---|
 | `CHIP_PU`（第 4 脚） | `CHIP_EN` | — | `10kΩ` 上拉 `3V3`、`1µF` 到 `GND`、`TS-KG89U-AT25F` 按键到 `GND` |
-| `GPIO0`（第 5 脚） | `BOOT0` | 弱上拉 1 | `TS-KG89U-AT25F` 按键到 `GND`；五向开关 `CENTER` 同网 |
+| `GPIO0`（第 5 脚） | `BOOT0` | 弱上拉 1 | `TS-KG89U-AT25F` 按键到 `GND`；五向开关 `CENTER` 同网（五向不贴时无此负载，见 §六） |
 | `GPIO46`（第 52 脚） | 空 | 弱下拉 0 | |
 | `GPIO45`（第 51 脚） | 空 | 弱下拉 0 | `VDD_SPI` 电压选择，`EFUSE_VDD_SPI_FORCE=0` 时由该脚配合 `EFUSE_VDD_SPI_TIEH` 决定 |
 | `GPIO3`（第 8 脚） | 空 | 浮空 | JTAG 源选择，`EFUSE_DIS_PAD_JTAG=0` 且 `EFUSE_STRAP_JTAG_SEL=0` 时忽略 |
@@ -88,6 +88,8 @@ QFN-56。封装内 4MB Quad SPI flash + 2MB Quad SPI PSRAM。
 | 12 | 17 | `SCLK` | 屏 SPI 时钟 |
 | 13 | 18 | `BLK` | 背光开关栅，10kΩ 上拉 `3V3` |
 | 14 | 19 | `RES` | 屏复位，10kΩ 排阻下拉 |
+| 15 | 21 | `CS` | 屏片选，10kΩ 排阻上拉 `3V3` |
+| 16 | 22 | `TP_RESET` | 触摸复位，10kΩ 排阻下拉 `GND` |
 | 17 | 23 | `CTP_IRQ` | 触摸中断，4.7kΩ 排阻上拉 |
 | 18 | 24 | `CHRG_OK` | 电源板经 16P 送来的充电状态 |
 | 19 | 25 | `$1N164` | 经 22Ω 到 `MCU_DM`（USB `D-`） |
@@ -103,8 +105,8 @@ QFN-56。封装内 4MB Quad SPI flash + 2MB Quad SPI PSRAM。
 | `MTDI` | 47 | `USB2_PG` | `HUSB305-01` 的 `STAT`，10kΩ 排阻上拉 |
 | `U0TXD` | 49 | `U0TX` | 烧写口 |
 | `U0RXD` | 50 | `U0RX` | 烧写口 |
-| `SPICLK_N` | 36 | `I2C1_SDA` | I²C1 数据 |
-| `SPICLK_P` | 37 | `I2C1_SCL` | I²C1 时钟 |
+| 48 | 36 | `I2C1_SDA` | I²C1 数据（`SPICLK_N`） |
+| 47 | 37 | `I2C1_SCL` | I²C1 时钟（`SPICLK_P`） |
 
 **注意**：`GPIO33`（第 38 脚）是 `VDD_SPI / VDD3P3_CPU` 双域脚，其供电域由 `EFUSE_PIN_POWER_SELECTION` 决定。本板 `VDD_SPI` 与 `VDD3P3_CPU` 都接 `3V3`，两种 eFuse 取值下都成立。
 
@@ -195,7 +197,7 @@ QFN-56。封装内 4MB Quad SPI flash + 2MB Quad SPI PSRAM。
 | `NC`（4） | — | 厂商声明无连接 |
 | `CC2`（5） | `USB2_CC2` | 到输出座 `B5` |
 | `CC1`（6） | `USB2_CC1` | 到输出座 `A5` |
-| `STAT`（7） | `USB2_PG` | 经 10kΩ 排阻上拉 `3V3`，进 `GPIO47`（`MTDI`） |
+| `STAT`（7） | `USB2_PG` | 经 10kΩ 排阻上拉 `3V3`，进 `GPIO41`（`MTDI`，第 47 脚） |
 | `VBUS`（8） | `USB2_VBUS` | 四个触点并联，`1µF` 到 `GND` |
 
 `ISET` 限流：手册（Rev 1.1）只给三个测试点，没有比例公式。
@@ -231,8 +233,9 @@ QFN-56。封装内 4MB Quad SPI flash + 2MB Quad SPI PSRAM。
 | 甲 | `MAX98357AETE+T` + `HDK-160908ZA-12P` | 扬声器 |
 | 乙 | `NX7002BKWX` + `FUET-5020` + `DSK34` | 蜂鸣器 |
 
-两套不得同时贴装；同一块板上只装其中一套，另一套的器件位空置。`GPIO6` 因此对两种变体都是唯一的音频输出脚：变体甲作 I²S 数据，变体乙作 4kHz 方波。
+量产版两套不得同时贴装；同一块板上只装其中一套，另一套的器件位空置。`GPIO6` 因此对两种变体都是唯一的音频输出脚：变体甲作 I²S 数据，变体乙作 4kHz 方波。
 
+开发版允许两套同贴，用于在同一块板上验证两种变体。固件只实现变体甲的 I²S 路径；判定依据与未实测项见 `../../firmware/docs/AUDIO-VARIANT.md`。
 
 变体乙不贴功放，`GPIO7` 在该变体下无对端：10kΩ 排阻是单个封装，仍随 `FAN_EN`/`FAN_TACH`/`BLK` 三路一起装载，只是 (1,8) 那一只的另一端落在空焊盘上，不影响其它三路。
 
@@ -305,11 +308,11 @@ QFN-56。封装内 4MB Quad SPI flash + 2MB Quad SPI PSRAM。
 | `DSK34` | 1（`K`） | `3V3` | 续流管阴极 |
 | `DSK34` | 2（`A`） | `$1N469` | 续流管阳极，与线圈负端、`NX7002BKWX` 漏极同网 |
 
-驱动波形必须是 4kHz、50% 占空比的方波，由固件产生。直流导通时电流只受线圈 12±3Ω 的直流电阻限制，3.3V 下达 200mA 量级，远高于手册 110mA 的交流额定值，会烧热线圈。`GPIO6` 复位为高阻且栅极无下拉，上电期间须靠固件尽快接管。
+本变体的线圈需要 4kHz、50% 占空比方波驱动。直流导通时电流只受线圈 12±3Ω 的直流电阻限制，3.3V 下达 200mA 量级，远高于手册 110mA 的交流额定值，会烧热线圈。`GPIO6` 复位为高阻且栅极无下拉，上电期间须靠固件尽快接管。固件只实现 I²S，本变体不被 4kHz 方波驱动；I²S 位流仍会翻转 `NX7002BKWX` 栅极，可闻性与温升未实测，见 `../../firmware/docs/AUDIO-VARIANT.md`。
 
 `DSK34`（40V/3A，SOD-123FL）是线圈续流管：阳极接 `$1N469`、阴极接 `3V3`，与 `FUET-5020` 第 1、2 脚并联。`NX7002BKWX` 关断时线圈电流经 `DSK34` 回灌到 `3V3`，漏极尖峰被钳在 `3V3 + Vf`（约 3.9V），不进 `NX7002BKWX` 的 `Coss` 与地回路。
 
-`NX7002BKWX` 栅极与 `MAX98357A` 的 `DIN` 共用 `GPIO6`，这是变体复用刻意的设计：装上蜂鸣器变体时功率放大器与扬声器不贴，`GPIO6` 只作 4kHz 方波输出；装上功放变体时蜂鸣器驱动与蜂鸣器不贴。固件按实际贴装的变体决定该脚是 I²S 还是方波。
+`NX7002BKWX` 栅极与 `MAX98357A` 的 `DIN` 共用 `GPIO6`，这是变体复用刻意的设计：装上蜂鸣器变体时功率放大器与扬声器不贴，`GPIO6` 只作 4kHz 方波输出；装上功放变体时蜂鸣器驱动与蜂鸣器不贴。固件只实现 I²S，变体乙所需的 4kHz 方波不实现；本变体在固件下是否发声未实测，见 `../../firmware/docs/AUDIO-VARIANT.md`。
 
 ---
 
@@ -322,7 +325,9 @@ QFN-56。封装内 4MB Quad SPI flash + 2MB Quad SPI PSRAM。
 | `TS-KG89U-AT25F` | `CHIP_EN` | 复位 |
 | `TS-KG89U-AT25F` | `BOOT0` | 启动模式 |
 
-`BOOT0` 同时挂五向开关的 `CENTER`。这意味着按住中键上电会进入下载模式。如果不希望该副作用，需把 `CENTER` 改到别的 GPIO。
+`TSX073G60D-250` 与扬声器二选一贴装。本版选扬声器，五向开关不贴，`BTN_UP`/`BTN_DOWN`/`BTN_LEFT`/`BTN_RIGHT` 与 `CENTER` 在整机上不存在。网表仍含该器件，因为网表由原理图导出，不表达贴装选择。
+
+`BOOT0` 同时挂五向开关的 `CENTER`，五向不贴时该负载不存在。本版 `BOOT0` 还挂烧写口 `WAFER-SH1.0-5PLB` 第 4 脚和启动按键 `TS-KG89U-AT25F`：按住启动按键上电、或由烧写口把 `BOOT0` 拉低上电，都能进下载模式。若日后装回五向，`CENTER` 会把「按住中键上电进下载」这一副作用带回来，那时需把 `CENTER` 改到别的 GPIO。
 
 ---
 
@@ -335,13 +340,13 @@ QFN-56。封装内 4MB Quad SPI flash + 2MB Quad SPI PSRAM。
 | `DC` | 10 | — |
 | `MOSI` | 11 | — |
 | `SCLK` | 12 | — |
-| `CS` | 21（`XTAL_32K_P`） | 10kΩ 排阻上拉 |
+| `CS` | 15（封装第 21 脚，`XTAL_32K_P`） | 10kΩ 排阻上拉 |
 | `RES` | 14 | 10kΩ 排阻下拉 |
 | `BLK` | 13 | 10kΩ 排阻上拉 |
 | `I2C2_SCL` | 9 | 4.7kΩ 排阻上拉 |
 | `I2C2_SDA` | 8 | 4.7kΩ 排阻上拉 |
 | `CTP_IRQ` | 17 | 4.7kΩ 排阻上拉 |
-| `TP_RESET` | 22（`XTAL_32K_N`） | 10kΩ 排阻下拉 |
+| `TP_RESET` | 16（封装第 22 脚，`XTAL_32K_N`） | 10kΩ 排阻下拉 |
 
 背光：`BSS84AKW`（C179347，P 沟道）源 `3V3`、漏接 16P 第 2 触点、栅 `GPIO13`。
 
@@ -449,8 +454,8 @@ QFN-56。封装内 4MB Quad SPI flash + 2MB Quad SPI PSRAM。
 | `AUDIO_SD_MODE#` | `GPIO7` 必须**推挽**驱动；开漏会被内部 100kΩ 下拉拉到 0V 而永久关断 |
 | 音频停时钟顺序 | 停 `BCLK`/`LRCLK` 前先把 `GPIO7` 拉低（`SD_MODE` < 0.16V 进关断），再停时钟；手册明确禁止 `BCLK` 仍在而 `LRCLK` 先停，否则输出可能出现大直流偏置 |
 | 风扇温控 | 上电默认常开；固件根据温度与负载决定是否拉低 `GPIO36` 关断 |
-| `HUSB305` | `STAT` 为开漏，`GPIO47` 需配置上拉或依赖 10kΩ 排阻上拉 |
-| 音频变体 | 蜂鸣器与「功放+扬声器」二选一贴装，共用 `GPIO6`；按实际变体把该脚配置为 4kHz 方波或 I²S，见 §五 |
+| `HUSB305` | `STAT` 为开漏，`GPIO41` 需配置上拉或依赖 10kΩ 排阻上拉 |
+| 音频变体 | 固件只实现 I²S（变体甲），`GPIO6` 启动即输出低，停播后的引脚状态在实现时确认；变体乙的 4kHz 方波路径不实现。开发版可同贴两套，量产仍二选一。见 §五 与 `../../firmware/docs/AUDIO-VARIANT.md` |
 
 ---
 

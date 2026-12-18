@@ -1,0 +1,25 @@
+{
+  "artifacts": {
+    "md": {
+      "path": "CST816D.md",
+      "sha256": "f8a5dd47b4797748908b0b581c660f22d1d19b1a557f3565f8c17a322be1443d"
+    },
+    "pdf": {
+      "path": "CST816D.pdf",
+      "sha256": "a0b14a06ef5d82050d1e98092e2249060438e8dd0dc56f96821259e9175c3409"
+    }
+  },
+  "generated_at_utc": "2026-12-18T00:00:00+00:00",
+  "generator": {
+    "source_pdf": "https://files.waveshare.com/wiki/common/CST816D_datasheet_En_V1.3.pdf",
+    "tool": "pdftotext -layout"
+  },
+  "schema": "codex.hardware-doc-ingest.lock.v1",
+  "slug": "CST816D",
+  "source": {
+    "doc_type": "datasheet",
+    "part": "CST816D",
+    "url": "https://files.waveshare.com/wiki/common/CST816D_datasheet_En_V1.3.pdf",
+    "vendor": "Hynitron"
+  }
+}
