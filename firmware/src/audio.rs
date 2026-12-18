@@ -26,12 +26,9 @@ pub const SEGMENT_MILLIS: u32 = 1_000;
 /// 段缓冲字节数。
 pub const BUFFER_BYTES: usize = SEGMENT_MILLIS as usize * BYTES_PER_MILLIS as usize;
 
-/// 一个 1kHz 正弦周期的 8 个采样点(8kHz 采样),幅度 -12dBFS:功放固定 12dB 增益,
-/// 满幅会长时间削顶,反而不好判断是否出声。
-const SINE_1KHZ: [i16; 8] = [0, 8192, 11585, 8192, 0, -8192, -11585, -8192];
-
-/// 心跳间隔:每播这么多段打一行日志。
-const REPORT_SEGMENTS: u32 = 5;
+/// 一个 1kHz 正弦周期的 8 个采样点(8kHz 采样),峰值 -12dBFS:功放固定 12dB 增益,
+/// 峰值低于 -12dBFS 才留有 12dB 余量;超过会削顶。
+const SINE_1KHZ: [i16; 8] = [0, 5793, 8192, 5793, 0, -5793, -8192, -5793];
 
 /// 自检音播几段就停。够听清、够量波形,又不会变成常驻长鸣。
 const SEGMENT_LIMIT: u32 = 2;
@@ -94,9 +91,6 @@ impl<'d> Audio<'d> {
                         break;
                     }
                     played += 1;
-                    if played % REPORT_SEGMENTS == 0 {
-                        println!("audio: {} segment(s) played", played);
-                    }
                 }
                 Err((error, tx_back, _buffer_back)) => {
                     println!("audio: write failed: {:?}", error);

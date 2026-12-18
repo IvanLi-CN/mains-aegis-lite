@@ -21,16 +21,21 @@ pub enum Presence {
     Absent,
 }
 
-/// 单次事务:地址 ACK 即在場。地址 NACK 是"不在",其余错误是总线故障,两者必须分开。
+/// 单次事务:地址 ACK 即在場。地址 NACK 是"不在",Data NACK 说明地址已 ACK;
+/// 无法分辨的 NACK 与其它错误都是总线故障,两者必须分开。
 async fn probe_once(bus: &mut impl I2c<Error = Error>, address: u8) -> Result<Presence, Error> {
     let mut value = [0_u8; 1];
     match bus.write_read(address, &[0x00], &mut value).await {
         Ok(()) => Ok(Presence::Present),
-        Err(Error::AcknowledgeCheckFailed(reason)) => match reason {
-            AcknowledgeCheckFailedReason::Address => Ok(Presence::Absent),
-            _ => Ok(Presence::Present),
+        Err(error) => match error {
+            Error::AcknowledgeCheckFailed(AcknowledgeCheckFailedReason::Address) => {
+                Ok(Presence::Absent)
+            }
+            Error::AcknowledgeCheckFailed(AcknowledgeCheckFailedReason::Data) => {
+                Ok(Presence::Present)
+            }
+            other => Err(other),
         },
-        Err(error) => Err(error),
     }
 }
 

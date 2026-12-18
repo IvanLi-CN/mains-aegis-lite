@@ -114,7 +114,7 @@
 | 8kHz 采样率 | 提示音只需 1kHz 基频，8kHz 采样足够，一段 1 秒的缓冲是 32KB；这是自检音的参数，不是产品音频指标 | 已定：`firmware/src/audio.rs` |
 | 面板侧温度来源 | 本板无独立温度传感器，只有 `ESP32-S3` 片内传感器 | 已实现：`firmware/src/thermal.rs`；量的是结温，仅作风扇粗略判据 |
 | 屏分辨率与像素格式 | 影响帧缓冲尺寸 | 由 `gc9307-async` 与模组规格读取 |
-| `CST816D` 坐标方向 | 影响触摸命中 | 实物标定后写入 EEPROM |
+| `CST816D` 坐标方向 | 影响触摸命中 | 当前固件固定 `Orientation::Landscape`（`touch.rs` 的 `ORIENTATION`）；若实物标定不同再改常量并写入 EEPROM |
 
 ---
 

@@ -7,10 +7,17 @@
 //! crate `cst816d` 拥有寄存器访问、报文解码与边沿状态机;本文件只负责把它接到
 //! `I2C2`、`CTP_IRQ` 与屏坐标空间。
 
-use cst816d::{logic, Config as TouchConfig, Cst816d, Orientation, Poll, TouchState};
+use cst816d::{logic, Config as TouchConfig, Cst816d, Orientation, Phase, Poll, TouchState};
 use esp_hal::i2c::master::{Error as I2cError, I2c};
 use esp_hal::Async;
 use esp_println::println;
+
+/// CST816D `ChipID` 寄存器与期望值。
+pub const CHIP_ID_REGISTER: u8 = 0xA7;
+pub const CHIP_ID: u8 = 0xB6;
+
+/// 当前样机的触摸坐标方向。实物标定若不同,修改此常量并记录到 EEPROM。
+const ORIENTATION: Orientation = Orientation::Landscape;
 
 /// 一次读取的结果。
 pub struct Reading {
@@ -42,6 +49,16 @@ impl<'d> Touch<'d> {
         self.device.probe().await
     }
 
+    /// 读取 `ChipID`。主固件在写模式寄存器前核对 `0xB6`。
+    pub async fn chip_id(&mut self) -> Result<u8, I2cError> {
+        self.device.read_register(CHIP_ID_REGISTER).await
+    }
+
+    /// 上一次读取失败后,状态机是否处于待重试阶段。
+    pub fn needs_retry(&self) -> bool {
+        matches!(self.state.phase(), Phase::Backoff)
+    }
+
     /// 写 CST816D 的四个模式寄存器;crate 只做报文解析,初始化归固件。
     ///
     /// 取值与厂商库 `max22-/cst816d` 的 `begin()` 一致:`0xFE=0x01` 禁止自动睡眠,
@@ -68,7 +85,7 @@ impl<'d> Touch<'d> {
                     logic::map_touch(
                         snapshot.raw_x,
                         snapshot.raw_y,
-                        Orientation::Landscape,
+                        ORIENTATION,
                         self.size.0,
                         self.size.1,
                     )

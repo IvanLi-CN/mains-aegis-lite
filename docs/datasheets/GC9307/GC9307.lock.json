@@ -11,7 +11,7 @@
   },
   "generated_at_utc": "2026-01-13T12:36:09+00:00",
   "generator": {
-    "source_pdf": "/Users/ivan/Projects/Ivan/mains-aegis/downloads/_tmp/GC9307.pdf",
+    "source_pdf": "https://datasheet4u.com/pdf-down/G/C/9/GC9307-GALAXYCORE.pdf",
     "tool": "pymupdf4llm.to_markdown"
   },
   "schema": "codex.hardware-doc-ingest.lock.v1",

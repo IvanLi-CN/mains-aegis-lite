@@ -18,7 +18,7 @@
 | `firmware/docs/PANEL-STANDALONE.md` | 前面板单板最大实现要求：脱开电源板与电池板后的功能范围、占位边界、公共前提与验收项 |
 | `firmware/docs/AUDIO-VARIANT.md` | 前面板音频变体：固件只做 I²S、`GPIO6` 启动低位约定、开发版同贴结论 |
 | `firmware/docs/DEVICE-FACTS.md` | 前面板器件事实：主控缺省方案、屏 `GC9307`、触摸 `CST816D`、EEPROM `0x50`、I²S 参数与缺口 |
-| `firmware/docs/DISPLAY-TOUCH.md` | 屏模组驱动：`GC9307` 用 `gc9307-async` 0.1.1，`CST816D` 用 `cst816d` 0.1.2（IRQ 门控轮询、坐标映射） |
+| `firmware/docs/DISPLAY-TOUCH.md` | 屏模组驱动：`GC9307` 用 `gc9307-async` 0.1.1，`CST816D` 用 `cst816d` 0.1.2（IRQ 下降沿中断、异步 I²C、接触边沿与坐标映射） |
 
 数据手册在仓库根的 `docs/datasheets/`，含来源 URL 与 SHA256。
 

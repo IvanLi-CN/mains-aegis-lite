@@ -65,19 +65,19 @@
 | SCL 范围 | `MIN_I2C_HZ` 10kHz 至 `MAX_I2C_HZ` 400kHz（手册 §7.6 b) I2C Speed） |
 | 报文 | `read_touch()` 读 `0x01..=0x06` 六字节：手势、手指数、X/Y 高低字节 |
 | 探测 | `probe()` 读手指数寄存器；NACK 表示器件不存在、仍在复位或总线卡死 |
-| 读取时机 | `GPIO17::wait_for_falling_edge()` 等 `CTP_IRQ` 下降沿，事件到达后才 `read_touch().await`；`TouchState::poll(true)` 保证同一窗口只读一次 |
+| 读取时机 | 独立 `touch_irq_task` 等在 `GPIO17` 下降沿，经 `Signal` 交给 `touch_task` 后才 `read_touch().await`；`TouchState::poll(true)` 保证同一窗口只读一次 |
 | 抬手判定 | 报文 `finger_count == 0` 即抬手；`report()` 只给出 false→true 的接触边沿 |
 | 坐标映射 | `logic::map_touch(raw_x, raw_y, orientation, ui_w, ui_h) -> Option<(u16, u16)>`，按 `Orientation` 的 `Portrait`/`Landscape`/`LandscapeSwapped`/`PortraitSwapped` 变换 |
 
-事件必须由硬件锁存而不是电平轮询：中断低脉冲只有 1ms（`0xED=0x01`），1ms 节奏的轮询只能抓到约一半事件，表现就是「要按几次才灵」。`wait_for_*` 的完成条件由 GPIO 中断处理程序写入原子位，即使 waker 是空的也不会丢边沿。
+事件必须由独立任务持续监听而不是在触摸任务里边读边等：中断低脉冲只有 1ms（`0xED=0x01`），1ms 节奏的轮询只能抓到约一半事件，表现就是「要按几次才灵」。`wait_for_*` 的完成条件由 GPIO 中断处理程序写入原子位；独立监听任务发出边沿信号后立刻回到下一次等待，读取报文与换色由触摸任务处理，读取窗口不再关闭监听。读取失败按 1ms 间隔重试最多 3 次。
 
-整屏换色（`display.fill`，约 55ms）不在触摸任务里做：填充期间 IRQ 监听仍然开着，抬手边沿不会因为慢动作丢失；任务只登记要换的颜色，由 `display_task` 执行填充。只按 IRQ 电平判“有触摸”会在该线卡低时产生幽灵按键，`TouchState` 用接触边沿规避。
+整屏换色（`display.fill`，约 55ms）不在触摸任务里做：填充期间独立 IRQ 监听仍然开着，抬手边沿不会因为慢动作丢失；任务只登记要换的颜色，由 `display_task` 执行填充。只按 IRQ 电平判“有触摸”会在该线卡低时产生幽灵按键，`TouchState` 用接触边沿规避。
 
 ### 3.3 约束
 
 - `TP_RESET` 上电约 60µs 低电平毛刺，初始化在其后。
-- `touch_task` 跑在 `esp-rtos` + `embassy-executor` 上：`wait_for_falling_edge()` 挂起任务，边沿由 GPIO 中断处理程序锁存，事件到达后再异步读；`display_task`、`audio_task` 等各自独立调度。
-- 方向映射由 `logic::map_touch` 按面板 `Orientation` 完成；具体用哪个方向须实物标定。
+- `touch_task` 跑在 `esp-rtos` + `embassy-executor` 上：`wait_for_falling_edge()` 挂起独立 `touch_irq_task`，边沿经 `Signal` 交给 `touch_task`，事件到达后再异步读；`display_task`、`audio_task` 等各自独立调度。
+- 方向映射由 `logic::map_touch` 按面板 `Orientation` 完成；当前固件使用 `firmware/src/touch.rs` 的 `ORIENTATION` 常量（`Orientation::Landscape`），实物标定若不同则修改该常量并记录到 EEPROM。
 - 排阻为下拉，复位期间 `TP_RESET` 保持低。
 - `map_touch` 返回 `None` 表示该点不落在任何一个允许的坐标次序内，覆盖噪声、越界坐标与总线上遗留的抬手报文；调用方按无效输入丢弃，不要自行夹取。
 - 控制器不在場时，上电探针的地址 NACK 即判缺失，本次启动不再访问 `I2C2`，也不把缺失当成“一直没有触摸”；模组要接上必须重新上电。当前样机在模组未插时实测 `I2C2_SDA` 空闲为低、`I2C2_SCL` 为高，所以判定缺失只能用地址 NACK，不能靠总线电平或 `CTP_IRQ` 电平。
@@ -108,7 +108,7 @@ crate 不拥有任何引脚，也不含复位时序。`0.1.2` 已删除按 `TCA6
 | 项 | 状态 |
 |---|---|
 | 屏模组的分辨率与像素格式 | 以 `gc9307-async` 与模组规格为准，实现时读取，不在此硬编码 |
-| `CST816D` 的面板 `Orientation` 取值与镜像 | 需在实物上标定，结果记入 EEPROM 或固件常量 |
+| `CST816D` 的面板 `Orientation` 取值与镜像 | 已定：当前固件使用 `touch.rs` 的 `ORIENTATION` 常量 `Orientation::Landscape`；若实物标定不同则修改常量并写入 EEPROM |
 | `I2C2` 实际速率 | 已定：`main` 的 `i2c_config()` 固定 100kHz |
 | 模组缺失时的运行时表现 | 已定：上电探针 NACK 即判缺失，固件不访问 `I2C2`；不做热插拔重探。模式寄存器写入失败时不启用触摸任务 |
 | 无源上下拉的通断 | 2026-12-16 用自检固件（`docs/solutions/bring-up/gpio-net-selfcheck.md`）逐条实测。两颗 4.7kΩ 排阻 8/8 通，`FAN_EN`/`FAN_TACH`/`BLK` 那只 10kΩ 排阻 3/3 通；`USB2_PG`、`CS`、`RES`、`TP_RESET` 那只 3/4，其中 `USB2_PG` 被 `HUSB305` 的 `STAT` 开漏按低，不算无源故障。`BTN_UP`/`BTN_LEFT`/`BTN_RIGHT`/`BTN_DOWN` 那只 0/4，整颗未通。此版五向开关不贴，该排阻不影响现有功能 |

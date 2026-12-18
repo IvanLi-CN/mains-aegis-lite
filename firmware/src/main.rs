@@ -33,7 +33,7 @@ mod touch;
 
 use embassy_executor::Spawner;
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
-use embassy_sync::channel::Channel;
+use embassy_sync::signal::Signal;
 use embassy_time::{Duration as AsyncDuration, Ticker, Timer};
 use embedded_graphics_core::pixelcolor::Rgb565;
 use esp_backtrace as _;
@@ -76,8 +76,15 @@ const TOUCH_BOOT_MILLIS: u32 = 150;
 const TOUCH_PROBE_ATTEMPTS: u32 = 4;
 const TOUCH_RETRY_MILLIS: u32 = 100;
 
-/// 触摸任务与屏任务之间的颜色槽。容量 1:连点时只保留最新一色,不排队闪回。
-static COLOR: Channel<CriticalSectionRawMutex, usize, 1> = Channel::new();
+/// 触摸报文读取失败时的重试次数与间隔。
+const TOUCH_READ_RETRIES: u32 = 3;
+const TOUCH_READ_RETRY_MILLIS: u64 = 1;
+
+/// 触摸任务与屏任务之间的颜色槽。`Signal` 覆盖旧值:连点时只保留最新一色,不排队闪回。
+static COLOR: Signal<CriticalSectionRawMutex, usize> = Signal::new();
+
+/// 触摸 IRQ 边沿信号:独立监听任务发出,触摸任务负责读取报文。
+static TOUCH_EDGE: Signal<CriticalSectionRawMutex, ()> = Signal::new();
 
 /// 测速采样周期。`FAN_TACH` 是开集电极输出,按固定节拍采样数边沿。
 const TACH_TICK_MILLIS: u64 = 1;
@@ -152,10 +159,10 @@ async fn main(spawner: Spawner) {
         Output::new(peripherals.GPIO14, Level::Low, OutputConfig::default()),
     );
     let init_started = Instant::now();
-    let display_ready = match display.init().await {
+    let mut display_ready = match display.init().await {
         Ok(()) => true,
-        Err(_) => {
-            println!("display: GC9307 init failed");
+        Err(error) => {
+            println!("display: GC9307 init failed: {:?}", error);
             false
         }
     };
@@ -163,8 +170,13 @@ async fn main(spawner: Spawner) {
     if display_ready {
         // 找屏阶段先填白:屏亮与不亮因此一眼可分,不用看黑底上的暗纹。
         let fill_started = Instant::now();
-        let _ = display.fill(Rgb565::new(31, 63, 31)).await;
-        println!("display: white fill in {:?}", fill_started.elapsed());
+        match display.fill(Rgb565::new(31, 63, 31)).await {
+            Ok(()) => println!("display: white fill in {:?}", fill_started.elapsed()),
+            Err(error) => {
+                println!("display: white fill failed: {:?}", error);
+                display_ready = false;
+            }
+        }
     }
 
     // 5. 触摸:`TP_RESET` 上电复位一次,之后固定在高电平,运行期不再拉低。
@@ -199,6 +211,27 @@ async fn main(spawner: Spawner) {
                 delay.delay_millis(TOUCH_RETRY_MILLIS);
             }
             continue;
+        }
+        match candidate.chip_id().await {
+            Ok(touch::CHIP_ID) => {}
+            Ok(id) => {
+                println!(
+                    "touch: unexpected chip id 0x{:02x} (expected 0x{:02x})",
+                    id,
+                    touch::CHIP_ID
+                );
+                if attempt < TOUCH_PROBE_ATTEMPTS {
+                    delay.delay_millis(TOUCH_RETRY_MILLIS);
+                }
+                continue;
+            }
+            Err(error) => {
+                println!("touch: chip id read failed: {:?}", error);
+                if attempt < TOUCH_PROBE_ATTEMPTS {
+                    delay.delay_millis(TOUCH_RETRY_MILLIS);
+                }
+                continue;
+            }
         }
         println!("touch: CST816D answered on attempt {}", attempt);
         match candidate.configure().await {
@@ -288,7 +321,8 @@ async fn main(spawner: Spawner) {
             peripherals.GPIO17,
             InputConfig::default().with_pull(Pull::Up),
         );
-        spawner.spawn(touch_task(device, irq).expect("one touch task"));
+        spawner.spawn(touch_irq_task(irq).expect("one touch irq task"));
+        spawner.spawn(touch_task(device).expect("one touch task"));
     }
 
     // 屏任务只做换色:填充是异步 SPI,期间触摸任务照常等边沿。
@@ -303,25 +337,46 @@ async fn main(spawner: Spawner) {
     spawner.spawn(audio_task(audio).expect("one audio task"));
 }
 
-/// 触摸:`CTP_IRQ` 下降沿 → 异步读报文 → 按下就换色。
+/// 触摸 IRQ:只负责等待 `CTP_IRQ` 下降沿并把边沿交给触摸任务。
 #[embassy_executor::task]
-async fn touch_task(mut device: touch::Touch<'static>, mut irq: Input<'static>) {
-    let mut color_index = 0_usize;
+async fn touch_irq_task(mut irq: Input<'static>) {
     loop {
         irq.wait_for_falling_edge().await;
-        let Some(reading) = device.read().await else {
+        TOUCH_EDGE.signal(());
+    }
+}
+
+/// 触摸任务:收到边沿后读报文;读取失败按短间隔重试,有效接触边沿才换色。
+#[embassy_executor::task]
+async fn touch_task(mut device: touch::Touch<'static>) {
+    let mut color_index = 0_usize;
+    loop {
+        TOUCH_EDGE.wait().await;
+        let mut reading = None;
+        for attempt in 0..TOUCH_READ_RETRIES {
+            match device.read().await {
+                Some(value) => {
+                    reading = Some(value);
+                    break;
+                }
+                None if device.needs_retry() && attempt + 1 < TOUCH_READ_RETRIES => {
+                    Timer::after(AsyncDuration::from_millis(TOUCH_READ_RETRY_MILLIS)).await;
+                }
+                None => break,
+            }
+        }
+        let Some(reading) = reading else {
             continue;
         };
         if !reading.pressed {
             continue;
         }
+        let Some((x, y)) = reading.point else {
+            continue;
+        };
         color_index = (color_index + 1) % PALETTE.len();
-        match reading.point {
-            Some((x, y)) => println!("tap: x={} y={} color={}", x, y, PALETTE[color_index].1),
-            None => println!("tap: color={}", PALETTE[color_index].1),
-        }
-        // 限量 1:连点时后一次覆盖前一次,屏只会追到最新颜色,不会排队闪回。
-        COLOR.try_send(color_index).ok();
+        println!("tap: x={} y={} color={}", x, y, PALETTE[color_index].1);
+        COLOR.signal(color_index);
     }
 }
 
@@ -329,7 +384,7 @@ async fn touch_task(mut device: touch::Touch<'static>, mut irq: Input<'static>) 
 #[embassy_executor::task]
 async fn display_task(mut display: display::Display<'static>) {
     loop {
-        let index = COLOR.receive().await;
+        let index = COLOR.wait().await;
         if display.fill(PALETTE[index].0).await.is_err() {
             println!("display: fill failed");
         }
